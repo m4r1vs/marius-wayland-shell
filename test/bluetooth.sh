@@ -27,10 +27,10 @@ part() {
   bluez; sleep 0.3; shot bluetooth; ok "BlueZ is the made up one" "$(owner)" "$(in_box 'cat /tmp/sbx/bluez.pid')"
 
   # The page of a device. The first one is Studio Headphones, the second one Gamepad, which is not bonded
-  open; combo enter; shot bluetooth-device; combo enter 0.2; shot bluetooth-disconnecting; combo enter; sleep 1; ok "disconnects, and only once" "$(calls)" "Disconnect AA:00:00:00:00:01"; shot bluetooth-disconnected
+  open; combo enter; shot bluetooth-device; combo enter 0.1; combo enter 0.1; shot bluetooth-disconnecting; sleep 1.3; ok "disconnects, and only once" "$(calls)" "Disconnect AA:00:00:00:00:01"; shot bluetooth-disconnected
   combo enter 1.4; ok "connects again on the same page" "$(calls)" "Connect AA:00:00:00:00:01"
   combo right; combo right; combo enter; ok "trusted" "$(calls)" "set Trusted off"; combo enter; ok "and again" "$(calls)" "set Trusted on"
-  key -k BackSpace; sleep 0.2; combo enter; combo enter 1.2; ok "back selects the device that was open" "$(calls)" "Disconnect AA:00:00:00:00:01"
+  key -k BackSpace; sleep 0.2; combo enter; combo enter 1.5; ok "back selects the device that was open" "$(calls)" "Disconnect AA:00:00:00:00:01"
 
   open; key travel; combo enter; combo enter 1.4; ok "finds a device by its name" "$(calls)" "Connect AA:00:00:00:00:02"
   open; key kitchen; combo enter; combo enter 1.4; shot bluetooth-failed; ok "one that is too far away" "$(calls)" "Connect AA:00:00:00:00:03"
@@ -69,7 +69,7 @@ part() {
   bluez; open; combo enter; radio Drop string:AA:00:00:00:00:01; shot bluetooth-dropped; radio Join string:AA:00:00:00:00:01; radio Battery string:AA:00:00:00:00:01 int32:12; shot bluetooth-battery
   radio Leave string:AA:00:00:00:00:01; shot bluetooth-gone; ok "a device that goes while its page is open" "$(state menu)" bluetooth
   radio Power boolean:false; shot bluetooth-off; radio Power boolean:true; shot bluetooth-on-again
-  radio Plug boolean:false; sleep 0.3; shot bluetooth-no-adapter; radio Plug boolean:true; combo enter; combo enter 1.2; ok "the adapter is back, and works" "$(calls)" "Disconnect AA:00:00:00:00:01"
+  radio Plug boolean:false; sleep 0.3; shot bluetooth-no-adapter; radio Plug boolean:true; combo enter; combo enter 1.5; ok "the adapter is back, and works" "$(calls)" "Disconnect AA:00:00:00:00:01"
   in_box 'kill $(cat /tmp/sbx/bluez.pid); rm /tmp/sbx/bluez.pid'; sleep 0.4; shot bluetooth-died; ok "BlueZ ends, the menu does not" "$(state menu)" bluetooth
 
   # Off, blocked by a program, blocked by a switch

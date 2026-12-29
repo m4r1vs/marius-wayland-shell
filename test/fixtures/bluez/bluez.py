@@ -220,7 +220,7 @@ class Device(DBusMockObject):
     @dbus.service.method(DEVICE, in_signature="", out_signature="", async_callbacks=("done", "fail"))
     def Disconnect(self, done, fail):
         told(f"Disconnect {self.address()}")
-        later(700, lambda: (self.drop(), done()))
+        later(1000, lambda: (self.drop(), done()))
 
     @dbus.service.method(DEVICE, in_signature="", out_signature="")
     def CancelPairing(self):
