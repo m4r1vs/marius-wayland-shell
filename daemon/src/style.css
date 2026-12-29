@@ -107,11 +107,18 @@ stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 /* Corners of the picture are 8px less round than those around it */
 .picture { background: none; }
 .picture.active { background: var(--secondary-container); }
-.picture.selected { background: var(--accent-container); color: var(--on-accent-container); }
+/* With a line around it, as its color alone can be nearly that of the active one */
+.picture.selected { background: var(--accent-container); color: var(--on-accent-container); box-shadow: inset 0 0 0 3px var(--accent); }
 .picture, .picture.selected { border-radius: 28px; }
+/* Those of the panel, which would cut off the line */
+.picture.selected.tl { border-top-left-radius: 32px; }
+.picture.selected.tr { border-top-right-radius: 32px; }
+.picture.selected.bl { border-bottom-left-radius: 32px; }
+.picture.selected.br { border-bottom-right-radius: 32px; }
 .picture .photo, .picture.selected .photo { border-radius: 20px; }
 .picture .photo.filled { background: none; }
 .picture .title { margin-top: 7px; font-size: 16px; font-weight: 500; }
+.picture .pin { margin-top: 7px; }
 .picture .mark blob { color: transparent; }
 .picture .sign { font-size: 40px; color: var(--on-surface-variant); }
 

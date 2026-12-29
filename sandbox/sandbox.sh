@@ -22,7 +22,7 @@ sandbox.sh start <name> [--size WxH] [--scale S] [--hz N] [--no-anim] [--wallpap
            ctl   <name> args...                  hyprctl of the sandbox
            shot  <name> <file.png> [grim args]   screenshot of the sandbox output
            key   <name> <wtype args>             text and keys for the focused client: key a "hello" -k Return
-           combo <name> SUPER+SHIFT+d            physical key press, also triggers binds of Hyprland
+           combo <name> SUPER+SHIFT+d [MS]       physical key press, also triggers binds of Hyprland; MS keeps it down
            ptr   <name> move X Y [MS] | click [left|right|middle] [COUNT] | down BTN | up BTN | scroll DY [DX]
                                                  logical pixels; MS moves smoothly, DY in wheel notches
            ttff  <name> [-n RUNS] [--ns REGEX] -- cmd...   ms from spawn to the mapped layer surface
@@ -294,7 +294,7 @@ cmd_shot() {
   in_sandbox "$n" 1 -- grim -o "$(cat "$RUN/$n/meta/output")" "$@" - >"$f"
 }
 cmd_key() { need "${1:-}"; local n=$1; shift; in_sandbox "$n" 1 -- wtype -s "${SBX_KEY_DELAY:-80}" "$@" -s 40; }
-cmd_combo() { need "${1:-}"; [ -n "${2:-}" ] || usage; in_sandbox "$1" 1 -- python3 -I "$SBX_DIR/inputd.py" combo "$2"; }
+cmd_combo() { need "${1:-}"; [ -n "${2:-}" ] || usage; in_sandbox "$1" 1 -- python3 -I "$SBX_DIR/inputd.py" combo "${@:2}"; }
 cmd_ptr() {
   need "${1:-}"; local n=$1 a=${2:-}; shift 2 || usage
   case $a in

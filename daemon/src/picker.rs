@@ -1,10 +1,10 @@
 //! The window of all menus. It exists once and shows what the current session sends.
-use crate::{blob::{Blob, Shape}, body::Body as Block, canvas::{Canvas, EDGE}, cell::{AROUND, Cell as RowCell, Images, Kind, Look, HEIGHT, glyph}, server::{self, Given}, spring::*, stage::{Rect, Stage}};
+use crate::{blob::{Blob, Shape}, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, Cell as RowCell, Images, Kind, Look, HEIGHT, glyph}, server::{self, Given}, spring::*, stage::{Rect, Stage}};
 use async_channel::Sender;
 use gtk4::{gdk, glib, graphene, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer as Shell, LayerShell};
 use protocol::*;
-use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, time::Duration};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, rc::Rc, time::Duration};
 
 const SEARCH: i32 = 88;
 /// With a hint in it
@@ -31,6 +31,8 @@ const APART: f64 = 8.0;
 /// Keys of the selected row
 const FOOTER: i32 = 36;
 const NOTE: Duration = Duration::from_millis(2500);
+/// Lines and characters of an error, which can be all that a program has said
+const NOTE_MOST: (usize, usize) = (12, 1200);
 /// The row with the text that was typed. No other one can have this name, as JSON has it as an escape at most
 const OTHER: &str = "\u{0}other";
 /// Corners of a row that are also corners of its block
@@ -70,6 +72,8 @@ struct Model {
     selected: Option<String>,
     /// The user has moved the selection, so new rows do not
     moved: bool,
+    /// With keys, and nothing was typed since
+    stepped: bool,
     /// To select as soon as it is there
     want: Option<String>,
     /// Where the selected row was that is gone
@@ -112,6 +116,7 @@ pub struct Picker {
     canvas: Canvas,
     content: gtk4::Box,
     search: gtk4::Box,
+    icon: gtk4::Overlay,
     cookie: Blob,
     sign: gtk4::Label,
     portrait: gtk4::Image,
@@ -127,6 +132,8 @@ pub struct Picker {
     chips: Vec<Chip>,
     ruler: gtk4::Label,
     images: Images,
+    /// The key that is down, by its place on the keyboard
+    held: Cell<Option<u32>>,
     model: RefCell<Model>,
 }
 
@@ -154,7 +161,8 @@ fn number(text: &str) -> bool {
 /// Every word has to be somewhere. Start of the title, start of a word, inside of it, the rest.
 /// For a row that is used, the start of a word is as good as that of the title, so only the use decides between those.
 /// `full`, the whole title, is always the best match
-fn score(item: &Item, words: &[&str], full: Option<&str>) -> Option<i32> {
+/// `loose`: letters that are only somewhere in the title, in their order, are a match as well
+fn score(item: &Item, words: &[&str], full: Option<&str>, loose: bool) -> Option<i32> {
     if full == Some(&item.title) { return Some(i32::MAX) }
     let weight = item.row.weight.clamp(0.0, 1.0);
     words.iter().map(|word| Some(match item.title.find(word) {
@@ -162,7 +170,7 @@ fn score(item: &Item, words: &[&str], full: Option<&str>) -> Option<i32> {
         Some(at) if !item.title[..at].ends_with(char::is_alphanumeric) => 700 + (300.0 * (weight * 4.0).min(1.0)) as i32,
         Some(_) => 400,
         None if item.more.contains(word) => 200,
-        None if words.len() == 1 => {
+        None if loose && words.len() == 1 => {
             let mut left = word.chars().peekable();
             for c in item.title.chars() { left.next_if_eq(&c); }
             left.peek().is_none().then_some(0)?
@@ -186,14 +194,15 @@ impl Picker {
         let portrait = gtk4::Image::builder().visible(false).build();
         icon.add_overlay(&portrait);
         icon.set_measure_overlay(&portrait, true);
-        let hint = gtk4::Label::builder().css_classes(["about-text"]).xalign(0.0).ellipsize(gtk4::pango::EllipsizeMode::End).visible(false).build();
+        // Labels fill the width that there is. With `max_width_chars` a long text does not ask for more, or the window would become wider
+        let hint = gtk4::Label::builder().css_classes(["about-text"]).xalign(0.0).max_width_chars(1).ellipsize(gtk4::pango::EllipsizeMode::End).visible(false).build();
         let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).valign(gtk4::Align::Center).hexpand(true).build();
         texts.append(&text);
         texts.append(&hint);
-        let status = gtk4::Label::builder().css_classes(["status"]).valign(gtk4::Align::Center).ellipsize(gtk4::pango::EllipsizeMode::End).build();
+        let status = gtk4::Label::builder().css_classes(["status"]).valign(gtk4::Align::Center).max_width_chars(32).ellipsize(gtk4::pango::EllipsizeMode::End).build();
         let search = gtk4::Box::builder().css_classes(["search"]).spacing(20).height_request(SEARCH).build();
         for w in [icon.upcast_ref::<gtk4::Widget>(), texts.upcast_ref(), status.upcast_ref()] { search.append(w) }
-        let note = gtk4::Label::builder().css_classes(["note"]).wrap(true).xalign(0.0).visible(false).build();
+        let note = gtk4::Label::builder().css_classes(["note"]).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar).max_width_chars(1).xalign(0.0).visible(false).build();
         let stage = Stage::new();
         let ruler = gtk4::Label::builder().css_classes(["title", "long"]).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar)
             .ellipsize(gtk4::pango::EllipsizeMode::End).build();
@@ -203,7 +212,7 @@ impl Picker {
         let body = Block::new();
         let footer = gtk4::Box::builder().css_classes(["footer"]).spacing(8).halign(gtk4::Align::End).height_request(FOOTER).visible(false).build();
         let chips: Vec<Chip> = (0..5).map(|_| {
-            let chip = Chip { root: gtk4::Box::builder().css_classes(["chip"]).spacing(6).valign(gtk4::Align::Center).build(), label: gtk4::Label::new(None), key: gtk4::Label::builder().css_classes(["key"]).build() };
+            let chip = Chip { root: gtk4::Box::builder().css_classes(["chip"]).spacing(6).valign(gtk4::Align::Center).build(), label: gtk4::Label::builder().max_width_chars(24).ellipsize(gtk4::pango::EllipsizeMode::End).build(), key: gtk4::Label::builder().css_classes(["key"]).build() };
             chip.root.append(&chip.label);
             chip.root.append(&chip.key);
             footer.append(&chip.root);
@@ -225,11 +234,11 @@ impl Picker {
         let still = |kind| Spring::new(0.0, kind);
         let model = Model {
             session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, want: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, error: None, note: None,
+            selected: None, moved: false, stepped: false, want: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, error: None, note: None,
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, pointer: None, asked: 0, frames: vec![],
         };
-        let picker = Rc::new(Self { window, canvas, content, search, cookie, sign, portrait, text, hint, status, note, panel, body, stage, heads: RefCell::default(), footer, chips, ruler, images: Images::default(), model: RefCell::new(model) });
+        let picker = Rc::new(Self { window, canvas, content, search, icon, cookie, sign, portrait, text, hint, status, note, panel, body, stage, heads: RefCell::default(), footer, chips, ruler, images: Images::default(), held: Cell::default(), model: RefCell::new(model) });
         picker.connect();
         // Styles, fonts and the first widgets are loaded now and not when it opens
         gtk4::prelude::WidgetExt::realize(&picker.window);
@@ -263,9 +272,11 @@ impl Picker {
         this.panel.add_controller(wheel);
         let keys = gtk4::EventControllerKey::new();
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        keys.connect_key_pressed(glib::clone!(#[weak] this, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, state| {
-            if this.key(key, state) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+        keys.connect_key_pressed(glib::clone!(#[weak] this, #[upgrade_or] glib::Propagation::Proceed, move |_, key, code, state| {
+            let again = this.held.replace(Some(code)) == Some(code);
+            if this.key(key, state, again) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
         }));
+        keys.connect_key_released(glib::clone!(#[weak] this, move |_, _, code, _| if this.held.get() == Some(code) { this.held.set(None) }));
         this.window.add_controller(keys);
         // Less room on another monitor
         this.canvas.connect_resized(glib::clone!(#[weak] this, move || { glib::idle_add_local_once(glib::clone!(#[weak] this, move || if this.model.borrow().open { this.refresh() })); }));
@@ -293,6 +304,8 @@ impl Picker {
         }
         self.finish(Reason::Replaced);
         self.loud();
+        // The end of a key press that has closed the window went to another one
+        if !self.model.borrow().open { self.held.set(None) }
         {
             let mut m = self.model.borrow_mut();
             m.session = Session { id, name: name.clone(), given, to: Some(to.clone()), done: false };
@@ -375,11 +388,14 @@ impl Picker {
 
     fn page(self: &Rc<Self>, mut view: View, new: bool) {
         let mut query = view.query.take();
+        let given = query.is_some();
         if new {
             self.forget_note();
             let saved = {
                 let mut m = self.model.borrow_mut();
-                let old = Saved { query: self.text.text().into(), id: m.selected.take() };
+                // Half of a password is not kept, or it would be there again on the next page with this name
+                let typed = if m.view.input == Input::Secret { String::new() } else { self.text.text().into() };
+                let old = Saved { query: typed, id: m.selected.take() };
                 let left = m.view.id.clone();
                 if !std::mem::take(&mut m.fresh) { m.pages.insert(left, old); }
                 m.empty();
@@ -387,7 +403,7 @@ impl Picker {
                 m.error = None;
                 let saved = m.pages.remove(&view.id).unwrap_or_default();
                 m.want = saved.id;
-                m.moved = false;
+                (m.moved, m.stepped) = (false, false);
                 m.motion.scroll.jump(0.0);
                 saved.query
             };
@@ -414,7 +430,10 @@ impl Picker {
         if view.input == Input::None { self.text.add_css_class("fixed") } else { self.text.remove_css_class("fixed") }
         self.text.set_input_purpose(if secret { gtk4::InputPurpose::Password } else { gtk4::InputPurpose::FreeForm });
         let rows = !matches!(view.layout, Layout::Prompt | Layout::Text);
+        // It has not heard of what was typed while the page had another `input`, such as before the program was there
+        let unheard = !new && !given && view.input == Input::Query && self.model.borrow().view.input != Input::Query && !self.text.text().is_empty();
         { let mut m = self.model.borrow_mut(); m.confirm = None; m.view = view; m.version += 1; let v = m.version; for i in &mut m.items { (i.version, i.height, i.measured) = (v, 0.0, false) } }
+        if unheard { self.send_query() }
         // Without waiting if it takes longer anyway
         let slow = { let m = self.model.borrow(); m.view.busy && !m.open };
         if !new || !rows || slow { return self.ready() }
@@ -471,6 +490,7 @@ impl Picker {
             if m.changing { return }
             m.confirm = None;
             m.still = true;
+            m.stepped = false;
             if m.view.input == Input::Query && m.query_sent.is_none() {
                 m.query_sent = Some(glib::timeout_add_local_once(Duration::from_millis(50), glib::clone!(#[weak] this, move || {
                     this.model.borrow_mut().query_sent = None;
@@ -487,13 +507,16 @@ impl Picker {
         self.tell(FromShell::Query(Text { view, text: self.text.text().into() }));
     }
 
-    fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
+    /// `again`: nobody has pressed it, it is held and repeats
+    fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType, again: bool) -> bool {
         use gdk::Key;
         let mods = state & (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::SUPER_MASK);
         let ctrl = mods == gdk::ModifierType::CONTROL_MASK;
         let vi = ctrl || mods == gdk::ModifierType::ALT_MASK;
-        let (columns, own) = { let m = self.model.borrow(); (m.columns() as i64, m.actions().iter().position(|a| a.key.as_deref().is_some_and(|k| is_key(k, key, mods)))) };
+        let (columns, stepped, own) = { let m = self.model.borrow(); (m.columns() as i64, m.stepped, m.actions().iter().position(|a| a.key.as_deref().is_some_and(|k| is_key(k, key, mods)))) };
         if self.forget_note() { self.refresh() }
+        // One that is held would answer its own question, or act on the page that comes next
+        if again && (own.is_some() || matches!(key, Key::Return | Key::KP_Enter)) { return true }
         if let Some(action) = own { self.act(action); return true }
         match key {
             Key::Escape => self.close(Reason::Cancelled),
@@ -511,8 +534,9 @@ impl Picker {
             Key::y if vi => self.leaf(false),
             Key::Page_Down => self.leaf(true),
             Key::Page_Up => self.leaf(false),
-            Key::Right if columns > 1 => self.step(1),
-            Key::Left if columns > 1 => self.step(-1),
+            // The cursor in the text first, and the selection if it cannot go further or is what was moved last
+            Key::Right if columns > 1 && (stepped || self.text.position() >= self.text.text().chars().count() as i32) => self.step(1),
+            Key::Left if columns > 1 && (stepped || self.text.position() == 0) => self.step(-1),
             Key::Tab => {
                 let mut m = self.model.borrow_mut();
                 if let (true, Some(id)) = (m.view.multi, m.selected.clone().filter(|id| id != OTHER)) {
@@ -525,6 +549,8 @@ impl Picker {
                 self.step(1)
             }
             Key::BackSpace if self.text.text().is_empty() || !self.text.is_editable() => {
+                // Held until the text was gone, which is not meant for the page
+                if again { return true }
                 let view = { let m = self.model.borrow(); m.view.parent.is_some().then(|| m.view.id.clone()) };
                 match view { Some(view) => self.tell(FromShell::Back(Back { view })), None => return false }
             }
@@ -572,6 +598,7 @@ impl Picker {
     }
 
     fn step(self: &Rc<Self>, by: i64) {
+        { let mut m = self.model.borrow_mut(); m.stepped = !m.shown.is_empty(); }
         let to = {
             let m = self.model.borrow();
             let n = m.shown.len() as i64;
@@ -601,6 +628,7 @@ impl Picker {
     /// Moves by as much as is visible, in the same column. Rows can have different heights
     fn leaf(self: &Rc<Self>, down: bool) {
         if self.body.leaf(down) { return }
+        { let mut m = self.model.borrow_mut(); m.stepped = !m.shown.is_empty(); }
         let to = {
             let m = self.model.borrow();
             let Some(at) = m.position() else { return };
@@ -617,7 +645,8 @@ impl Picker {
             let Some(&i) = m.shown.get(to) else { return };
             let id = m.items[i].row.id.clone();
             let before = m.position();
-            if m.selected.as_ref() == Some(&id) && m.confirm.is_none() { return }
+            // The pointer or a click on the same row leaves its question there, so a second click is the answer
+            if m.selected.as_ref() == Some(&id) { (m.moved, m.want) = (true, None); return }
             (m.selected, m.moved, m.want, m.confirm, m.wheel) = (Some(id), true, None, None, false);
             m.still = false;
             for cell in m.cells.values() { cell.root.remove_css_class("still") }
@@ -686,11 +715,11 @@ impl Picker {
         // Only what the menu itself finds worth saying. Not how many rows there are
         self.status.set_text(&confirm.or(v.status.clone()).unwrap_or_default());
         let other = v.other.as_ref().filter(|_| m.shown.is_empty() && !self.text.text().is_empty()).map(|a| a.label.as_str());
-        let empty = v.empty.as_deref().filter(|_| !v.busy && m.items.iter().all(|i| i.row.id == OTHER));
+        let empty = v.empty.as_deref().filter(|_| !v.busy && m.items.iter().all(|i| i.row.id == OTHER)).filter(|t| !t.is_empty());
         let good = m.note.as_ref().map(|(text, _)| format!("{}  {text}", glyph("check")));
-        let note = m.error.as_deref().or(good.as_deref()).or(v.text.as_deref().filter(|_| v.body.is_none())).or(other).or(empty);
+        let note = m.error.as_deref().or(good.as_deref()).or(v.text.as_deref().filter(|t| v.body.is_none() && !t.is_empty())).or(other).or(empty);
         self.note.set_visible(note.is_some());
-        self.note.set_text(note.unwrap_or_default());
+        self.note.set_text(&cut(note.unwrap_or_default(), NOTE_MOST));
         self.note.set_css_classes(if m.error.is_some() { &["note", "error"] } else if good.is_some() { &["note", "good"] } else { &["note"] });
         self.body.show(v.body.as_ref());
         // Its corners go on in those of what is above
@@ -722,9 +751,11 @@ impl Picker {
         self.sign.set_text(if picture.is_some() { "" } else { icon.and_then(|i| i.name.as_deref().map(glyph).or(i.text.as_deref())).unwrap_or("󰍉") });
         self.cookie.set_opacity(if picture.is_none() || busy { 1.0 } else { 0.0 });
         self.portrait.set_visible(picture.is_some());
-        let Some(icon) = picture else { return };
-        let size = match (busy, icon.path.is_some()) { (true, _) => 48, (_, false) => 56, _ if high => SEARCH_HINT - 16, _ => SEARCH - 16 };
-        self.portrait.set_pixel_size(size);
+        let Some(icon) = picture else { return self.icon.set_size_request(-1, -1) };
+        let size = match icon.path.is_some() { false => 56, _ if high => SEARCH_HINT - 16, _ => SEARCH - 16 };
+        // As much room as without the cookie, so the text next to it stays where it is
+        self.icon.set_size_request(size.max(64), -1);
+        self.portrait.set_pixel_size(if busy { 48 } else { size });
         // Not again for each key that is typed
         let name = icon.path.as_ref().map_or_else(|| icon.app.clone().unwrap_or_default(), |p| p.to_string_lossy().into_owned());
         if self.portrait.widget_name() == name { return }
@@ -752,8 +783,11 @@ impl Picker {
             m.offer(typed.trim());
             let words: Vec<&str> = if m.view.input == Input::Filter { query.split_whitespace().collect() } else { vec![] };
             let full = m.items.iter().any(|item| item.row.weight > 0.0).then_some(query.as_str());
+            // Not where the back end says that only titles count: these are lists of things to do, and Enter would do another one.
+            // Nor where the order stays, as such a row could be above the one that was meant
+            let loose = m.view.search == Search::All && m.view.sort == Sort::Match;
             let rows = m.view.layout != Layout::Text;
-            let mut found: Vec<(i32, usize)> = m.items.iter().enumerate().filter(|(_, item)| rows && item.row.id != OTHER).filter_map(|(i, item)| Some((score(item, &words, full)?, i))).collect();
+            let mut found: Vec<(i32, usize)> = m.items.iter().enumerate().filter(|(_, item)| rows && item.row.id != OTHER).filter_map(|(i, item)| Some((score(item, &words, full, loose)?, i))).collect();
             if !words.is_empty() && m.view.sort == Sort::Match { found.sort_by_key(|(score, _)| -score) }
             m.sections = words.is_empty() || m.view.sort != Sort::Match;
             m.shown = found.into_iter().map(|(_, i)| i).collect();
@@ -912,6 +946,8 @@ impl Picker {
         }
         self.stage.place(scroll, places);
         self.stage.resize(m.wide().1 as i32, height.round() as i32);
+        // Nothing is left in it once its rows are gone and it has closed
+        if m.shown.is_empty() && height <= 1.0 && m.motion.height.target == 0.0 && !self.note.get_visible() && m.view.body.is_none() { self.panel.set_visible(false) }
         self.content.set_opacity(m.motion.fade.value.clamp(0.0, 1.0));
         let hide = m.session.done && !m.open && m.motion.fade.value < 0.01 && self.window.is_visible();
         if hide {
@@ -984,7 +1020,8 @@ impl Model {
     /// Exactly these, in this order. What did not change is not drawn again
     fn set(&mut self, rows: Vec<Row>) {
         // On a page that the back end searches the first row is the best one, until the user has chosen another
-        let at = self.position().filter(|_| self.moved || self.view.input != Input::Query);
+        // Nor does the typed text stay selected, if it only was as nothing else was there
+        let at = self.position().filter(|_| self.moved || self.view.input != Input::Query && self.selected.as_deref() != Some(OTHER));
         let mut old: HashMap<String, Item> = std::mem::take(&mut self.items).into_iter().map(|i| (i.row.id.clone(), i)).collect();
         self.index.clear();
         let other = old.remove(OTHER).map(|i| i.row);
@@ -1089,7 +1126,8 @@ impl Model {
                 let (text, kind) = (self.text_width(i), self.kind(i));
                 let item = &mut self.items[i];
                 if item.height == 0.0 {
-                    item.measured = item.row.image.is_some();
+                    // Only rows are as high as their text. In a tile there is room for two lines
+                    item.measured = kind != Kind::Row || item.row.image.is_some();
                     item.height = match kind {
                         Kind::Tile => TILE,
                         Kind::Card => CARD,
@@ -1127,6 +1165,11 @@ impl Model {
         match self.view.layout {
             _ if self.pictures => whole((self.monitor.1 as f64 * 0.7).min(self.room)).clamp(1.0, 3.0) * row - GAP,
             Layout::Grid => whole(self.room).clamp(1.0, ROWS) * row - GAP,
+            // As much as of a list, but no half tiles. With headings between them they do not fit that way
+            Layout::Tiles if self.heads.is_empty() => {
+                let tile = self.places.first().map_or(TILE, |r| r.h) + GAP;
+                ((self.room + GAP) / tile).floor().clamp(1.0, (ROWS * row / tile).round().max(1.0)) * tile - GAP
+            }
             _ => (ROWS * row - GAP).min(self.room).max(ROW),
         }
     }
@@ -1137,8 +1180,8 @@ impl Model {
         let end = self.end();
         let Some(r) = self.position().and_then(|p| self.places.get(p)).copied() else { return };
         let tall = self.tall();
-        // A grid only ever shows whole rows
-        let near = if self.grid() || self.pictures { 0.0 } else { 40.0f64.min((tall - r.h).max(0.0) / 2.0) };
+        // A grid and tiles only ever show whole rows
+        let near = if self.grid() || self.pictures || self.view.layout == Layout::Tiles && self.heads.is_empty() { 0.0 } else { 40.0f64.min((tall - r.h).max(0.0) / 2.0) };
         self.motion.scroll.target = self.motion.scroll.target.max(r.y + r.h + near - tall).min((r.y - near).max(0.0)).clamp(0.0, end);
     }
 }
@@ -1159,12 +1202,13 @@ mod tests {
     }
 
     /// The titles in the order for `query`, each with its weight
-    fn found(query: &str, rows: &[(&'static str, f64)]) -> Vec<&'static str> {
+    fn found(query: &str, rows: &[(&'static str, f64)]) -> Vec<&'static str> { matches(query, rows, true) }
+    fn matches(query: &str, rows: &[(&'static str, f64)], loose: bool) -> Vec<&'static str> {
         let words: Vec<&str> = query.split_whitespace().collect();
         let full = rows.iter().any(|(_, weight)| *weight > 0.0).then_some(query);
         let mut found: Vec<_> = rows.iter().filter_map(|&(title, weight)| {
             let item = Item { row: Row { weight, ..Row::new(title, title) }, title: title.to_lowercase(), more: "tool".into(), height: 0.0, measured: false, version: 0 };
-            Some((score(&item, &words, full)?, title))
+            Some((score(&item, &words, full, loose)?, title))
         }).collect();
         found.sort_by_key(|(score, _)| -score);
         found.into_iter().map(|(_, title)| title).collect()
@@ -1174,6 +1218,15 @@ mod tests {
     fn without_weights_only_the_match_counts() {
         assert_eq!(found("note", &[("Keynote", 0.0), ("Big Notes", 0.0), ("Notebook", 0.0), ("Notes", 0.0)]), ["Notes", "Notebook", "Big Notes", "Keynote"]);
         assert_eq!(found("note", &[("Notes", 0.0), ("None other", 0.0)]), ["Notes", "None other"]);
+    }
+
+    #[test]
+    fn letters_that_are_only_somewhere() {
+        let rows = [("Suspend", 0.0), ("Shut down", 0.0), ("Wind sd", 0.0)];
+        assert_eq!(matches("sd", &rows, true), ["Wind sd", "Suspend", "Shut down"]);
+        assert_eq!(matches("sd", &rows, false), ["Wind sd"]);
+        // Words may still come in any order
+        assert_eq!(matches("down sh", &rows, false), ["Shut down"]);
     }
 
     #[test]

@@ -97,6 +97,8 @@ impl Cell {
         mark.add_overlay(&icon);
         mark.add_overlay(&sign);
         blob.set_visible(!small);
+        // Nothing else says how large it is then, and it would hang down from its middle
+        if kind == Kind::Picture { mark.set_measure_overlay(&sign, true); mark.set_measure_overlay(&icon, true) }
         let value = (kind == Kind::Card).then(|| {
             // Without a fixed place for the icon, a long value would move it out
             let top = gtk4::Box::builder().spacing(8).build();
@@ -128,6 +130,7 @@ impl Cell {
         let hint = label("hint", if tile { &texts } else { &root });
         if tile || kind == Kind::Picture {
             for l in [&title, &subtitle, &hint] { l.set_halign(gtk4::Align::Center) }
+            title.set_justify(gtk4::Justification::Center);
             root.set_valign(gtk4::Align::Fill);
         }
         Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, busy: false, more: Some(More { blob, icon, mark, title, subtitle, hint, frame, picture, value, pin: OnceCell::new(), spinner: OnceCell::new() }) }

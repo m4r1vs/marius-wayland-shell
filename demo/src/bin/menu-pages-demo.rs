@@ -64,6 +64,29 @@ const PAGES: &[(&str, &str)] = &[
     ("select", r#"
 {"view": {"id": "main", "search": "title", "placeholder": "Late Rows…", "select": "third"}}
 {"rows": [{"id": "first", "title": "First"}, {"id": "second", "title": "Second"}]}"#),
+    ("alone", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Nothing Here…", "text": "", "empty": ""}}
+{"done": {}}"#),
+    ("longest", r#"
+{"view": {"id": "main", "columns": 2, "search": "title", "placeholder": "LONG", "hint": "LONG", "status": "LONG", "icon": {"name": "note"}, "body": {"icon": {"name": "note"}, "caption": "LONG", "text": "LONG", "detail": "LONG"}, "actions": [{"id": "open", "label": "Open"}, {"id": "more", "label": "LONG", "key": "alt+m", "confirm": "LONG"}]}}
+{"rows": [{"id": "a", "title": "LONG", "hint": "LONG", "icon": {"name": "note"}}, {"id": "b", "title": "LONG", "section": "LONG"}]}"#),
+    ("folders", r#"
+{"view": {"id": "main", "layout": "tiles", "columns": 4, "lines": 2, "search": "title", "placeholder": "Folder or Document…", "icon": {"name": "folder"}}}"#),
+    // While it is busy, its picture gets a shape behind it
+    ("asks", r#"
+{"view": {"id": "main", "input": "query", "placeholder": "Ask a Question…", "icon": {"path": "DIR/face.png"}}}
+{"rows": [{"id": "a", "title": "What Is on This Page?", "icon": {"name": "ask"}}]}"#),
+    // Can only take a question once the program knows more
+    ("late", r#"
+{"view": {"id": "ask", "input": "text", "placeholder": "Ask a Question…"}}"#),
+    ("secret", r#"
+{"view": {"id": "password", "layout": "prompt", "input": "secret", "placeholder": "Password for Café…", "icon": {"name": "lockscreen"}}}"#),
+    ("found", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Select Folder…", "icon": {"name": "folder"}, "other": {"id": "path", "label": "Use this path", "when": "always"}}}
+{"done": {}}"#),
+    ("order", r#"
+{"view": {"id": "main", "sort": "none", "placeholder": "Room…", "icon": {"name": "lights"}}}
+{"rows": [{"id": "off", "title": "The Small Lamps"}, {"id": "hall", "title": "Hall"}]}"#),
     ("icons", ""),
 ];
 
@@ -98,17 +121,31 @@ fn main() {
     let dir = env::var("PAGES_DIR").unwrap_or_else(|_| run.join("pictures").to_string_lossy().into_owned());
     let Some((_, lines)) = PAGES.iter().find(|(name, _)| *name == page) else { send(ToShell::Error(Failure { text: format!("There is no page {page}") })); return events().for_each(drop) };
     let long = (1..=60).map(|i| format!("Sentence {i} of a text that is too long to be seen at once.")).collect::<Vec<_>>().join(" ");
-    for line in lines.lines().filter(|l| !l.is_empty()) { say(&line.replace("DIR", &dir).replace("LONG", &long)) }
+    for line in lines.lines().filter(|l| !l.is_empty()) { say(&line.replace("DIR", &dir).replace("LONG", &long).replace(r#""columns": 4"#, if args.get(1).is_some() { r#""columns": 4, "lines": 2"# } else { r#""columns": 4"# })) }
     match page {
         // First only the names, as from a cache that is not there yet
         "pictures" => {
             let mut names: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("wall")).collect();
             names.sort();
-            send(ToShell::Rows(names.iter().map(|n| Row { state: if n.contains("-3") { vec![State::Active] } else { vec![] }, ..Row::new(n, n.split('.').next().unwrap_or(n)) }).collect()));
+            send(ToShell::Rows(names.iter().map(|n| Row { state: if n.contains("-3") { vec![State::Active, State::Pinned] } else { vec![] }, icon: n.contains("-5").then(|| Icon::name("failed")).flatten(), ..Row::new(n, n.split('.').next().unwrap_or(n)) }).collect()));
             thread::sleep(Duration::from_millis(400));
             for name in names.iter().filter(|n| !n.contains("-5")) { send(ToShell::Update(Update { id: name.clone(), image: Some(PathBuf::from(&dir).join(name)), ..Default::default() })); }
         }
         "select" => { thread::spawn(|| { thread::sleep(Duration::from_millis(500)); send(ToShell::Rows(vec![Row::new("third", "Third"), Row::new("fourth", "Fourth")])); }); }
+        // A second, long title and more of them than there is room for
+        "folders" => {
+            let name = |i: usize| match i % 3 { 0 => format!("Folder {i}"), 1 => format!("Minutes of the meeting about the garden {i}"), _ => format!("A_name_without_any_spaces_that_is_long_{i}") };
+            send(ToShell::Rows((1..=22).map(|i| Row { icon: Icon::name(if i % 3 == 0 { "folder" } else { "note" }), hint: (i % 5 == 0).then(|| "Yesterday".into()), ..Row::new(format!("f{i}"), name(i)) }).collect()));
+        }
+        "late" => { thread::spawn(|| { thread::sleep(Duration::from_millis(900)); say(r#"{"view": {"id": "ask", "input": "query", "placeholder": "Ask a Question…"}}"#) }); }
+        "secret" => { thread::spawn(move || {
+            thread::sleep(Duration::from_millis(900));
+            say(r#"{"view": {"id": "other", "placeholder": "The Radio Is Off"}}"#);
+            say(r#"{"row": {"id": "on", "title": "Turn On"}}"#);
+            thread::sleep(Duration::from_millis(300));
+            say(lines.lines().nth(1).expect("a view"));
+        }); }
+        "found" => { thread::spawn(|| { thread::sleep(Duration::from_millis(900)); say(r#"{"set": [{"id": "docs", "title": "~/Documents", "icon": {"name": "folder"}}, {"id": "pics", "title": "~/Pictures", "icon": {"name": "folder"}}]}"#) }); }
         "leaves" => { thread::spawn(|| { thread::sleep(Duration::from_millis(1200)); send(ToShell::Remove(vec!["gone".into()])); }); }
         "icons" => {
             send(ToShell::View(Box::new(View { id: "main".into(), columns: 3, placeholder: Some("Icon…".into()), ..Default::default() })));
@@ -128,6 +165,8 @@ fn main() {
             ("set", "keys") => say(r#"{"set": [{"id": "buds", "title": "Earbuds", "hint": "Connected", "icon": {"name": "earbuds"}, "section": "Devices", "state": ["active"]}, {"id": "new", "title": "Speaker", "hint": "New", "icon": {"name": "speaker"}, "section": "Devices"}, {"id": "keys", "title": "Keyboard", "hint": "Paired", "icon": {"name": "keyboard"}, "section": "Devices"}, {"id": "power", "title": "Power", "hint": "On", "icon": {"name": "switch-on"}, "section": "Switches"}]}"#),
             ("set", "power") => say(r#"{"set": [{"id": "buds", "title": "Earbuds", "icon": {"name": "earbuds"}}, {"id": "scan", "title": "Scan", "icon": {"name": "switch-off"}}]}"#),
             ("select", _) => say(r#"{"view": {"id": "main", "search": "title", "placeholder": "Late Rows…", "select": "first"}}"#),
+            ("asks", _) => say(&r#"{"view": {"id": "main", "input": "query", "placeholder": "Ask a Question…", "busy": true, "icon": {"path": "DIR/face.png"}}}"#.replace("DIR", &dir)),
+            ("longest", _) => { let mut text = long.clone(); text.push_str(&"w".repeat(400)); send(ToShell::Error(Failure { text })); }
             ("notes", "good") => say(r#"{"note": {"text": "Copied"}}"#),
             ("notes", "bad") => say(r#"{"error": {"text": "Could not connect: it is out of reach"}}"#),
             ("notes", _) => {}

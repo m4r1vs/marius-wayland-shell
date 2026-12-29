@@ -2,7 +2,7 @@
 use crate::{blob::{Blob, Shape}, cell::glyph};
 use gtk4::{pango::{EllipsizeMode, WrapMode}, prelude::*};
 use protocol::{Size, State};
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 const TILE: i32 = 56;
 /// Of the style sheet
@@ -10,6 +10,8 @@ const PAD: i32 = 20;
 const SPACE: i32 = 16;
 /// Two lines, on the smallest monitor
 const LEAST: i32 = 48;
+/// Lines and characters that are drawn. All of them are laid out at once, which holds up the whole shell
+const MOST: (usize, usize) = (1000, 20_000);
 
 pub struct Body {
     pub root: gtk4::Box,
@@ -38,6 +40,13 @@ fn size(body: &protocol::Body) -> Size {
     }
 }
 
+/// No more than these lines and characters, with a sign that there is more
+pub fn cut(text: &str, (lines, letters): (usize, usize)) -> Cow<'_, str> {
+    let line = text.match_indices('\n').nth(lines - 1).map(|(at, _)| at).filter(|at| !text[*at..].trim().is_empty());
+    let letter = text.char_indices().nth(letters).map(|(at, _)| at);
+    match line.into_iter().chain(letter).min() { Some(at) => format!("{}…", text[..at].trim_end()).into(), None => text.into() }
+}
+
 impl Body {
     pub fn new() -> Self {
         let cookie = Blob::new(Shape { lobes: 9, size: TILE as f64, depth: 0.06, turn: 0.0 });
@@ -46,7 +55,8 @@ impl Body {
         let (sign, image) = (gtk4::Label::builder().css_classes(["sign"]).build(), gtk4::Image::builder().pixel_size(TILE).build());
         tile.add_overlay(&sign);
         tile.add_overlay(&image);
-        let label = |class: &str| gtk4::Label::builder().css_classes([class]).xalign(0.0).build();
+        // They fill the width that there is, and do not ask for more
+        let label = |class: &str| gtk4::Label::builder().css_classes([class]).xalign(0.0).max_width_chars(1).build();
         let (caption, detail) = (label("caption"), label("detail"));
         caption.set_ellipsize(EllipsizeMode::End);
         detail.set_wrap(true);
@@ -83,7 +93,8 @@ impl Body {
         set(&self.caption, body.caption.as_ref());
         set(&self.detail, body.detail.as_ref());
         let here = match size(body) { _ if body.mono => 3, Size::Large => 2, Size::Auto => 1, Size::Small => 0 };
-        for (n, label) in self.texts.iter().enumerate() { set(label, body.text.as_ref().filter(|_| n == here)) }
+        let text = body.text.as_deref().map(|text| cut(text, MOST).into_owned());
+        for (n, label) in self.texts.iter().enumerate() { set(label, text.as_ref().filter(|_| n == here)) }
         self.scroll.set_visible(self.texts[here].get_visible());
         self.scroll.vadjustment().set_value(0.0);
         self.tile.set_visible(body.icon.is_some());
@@ -125,6 +136,14 @@ impl Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_texts_are_cut() {
+        for whole in ["", "a", "a\nb", "a\nb\n", "äöüß"] { assert_eq!(cut(whole, (2, 4)), whole) }
+        assert_eq!(cut("a\nb\nc", (2, 9)), "a\nb…");
+        assert_eq!(cut("äöüßa", (2, 4)), "äöüß…");
+        assert_eq!(cut("ab \ncd\ne", (2, 3)), "ab…");
+    }
 
     #[test]
     fn sizes() {

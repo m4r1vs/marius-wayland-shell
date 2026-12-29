@@ -6,7 +6,7 @@ and clicks behave like with real hardware. It speaks the Wayland wire protocol i
 (wlr-virtual-pointer-unstable-v1, virtual-keyboard-unstable-v1) and needs only Python.
 
   inputd.py serve WxH          (logical size of the output)
-  inputd.py combo SUPER+SHIFT+d  (physical keys of a US keyboard, for binds)
+  inputd.py combo SUPER+SHIFT+d [MS]  (physical keys of a US keyboard, for binds; MS keeps it down)
   inputd.py move X Y [MS] | down BTN | up BTN | click BTN [COUNT] | scroll DY [DX]
 """
 import array
@@ -158,7 +158,7 @@ def serve(size):
             for state in (1, 0):
                 wl.send(kbd, 1, "uuu", now(), code, state)
                 wl.sync()
-                time.sleep(0.02)
+                time.sleep(float(a[2]) / 1000 if state and len(a) > 2 else 0.02)
             for c, bit in reversed(held):
                 mask &= ~bit
                 wl.send(kbd, 1, "uuu", now(), c, 0)

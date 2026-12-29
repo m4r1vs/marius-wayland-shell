@@ -93,9 +93,10 @@ plugins() {
   # All that was picked since the page was opened, as `ID ACTION TEXT`
   picked() { in_box 'cat /tmp/sbx/events' | jq -r '.pick // empty | "\(.id // "-") \(.action) \(.query // "")" | rtrimstr(" ")' | paste -sd,; }
   told() { in_box 'cat /tmp/sbx/events' | jq -r ".$1 // empty | \"\(.view) \(.text // \"\")\"" | paste -sd,; }
-  # Where the menu begins, and how high it is
-  begins() { magick "$SHOTS/$1.png" -fuzz 1% -trim -format '%X%Y' info:; }
-  height() { magick "$SHOTS/$1.png" -fuzz 1% -trim -format '%h' info:; }
+  # Where the menu begins, and how high it is, without the pointer, which waits in the corner
+  "$S" ptr "$box" move 5 5 >/dev/null
+  begins() { magick "$SHOTS/$1.png" -shave 60x60 +repage -fuzz 1% -trim -format '%X%Y' info:; }
+  height() { magick "$SHOTS/$1.png" -shave 60x60 +repage -fuzz 1% -trim -format '%h' info:; }
   same() { "$S" diff "$SHOTS/$1.png" "$SHOTS/$2.png" 0.1 >/dev/null; echo $?; }
 
   page search; key 300; combo enter; ok "search title: a hint is not found" "$(picked)" ""; key -k BackSpace -k BackSpace -k BackSpace; key red; combo enter; ok "search title: keywords are" "$(picked)" "warm open red"
@@ -125,9 +126,12 @@ plugins() {
   page sections; shot sections; combo down; combo right; combo right; combo up; combo enter; ok "sections: up and down between lines that are not full" "$(picked)" "s2 open"
   page sections; key l; shot sections-typed; combo enter; ok "sections: none while searching" "$(picked)" "l1 open l"
   page pictures 0.2; shot pictures-first; sleep 0.8; shot pictures; combo down; combo down; combo down 0.5; shot pictures-scrolled; combo enter; ok "pictures: three rows down" "$(picked)" "wall-8.jpg open"
+  page states; key qqq; sleep 0.8; shot no-match; page alone; sleep 0.4; shot alone; ok "nothing matches: only the field is left" "$(height no-match)" "$(height alone)"; ok "(which is higher with rows)" "$(($(height hint) > $(height alone)))" 1
   page states; shot states; page tiles; shot tiles; page icons; shot icons
   page danger; combo right; combo enter; shot danger; ok "danger: Enter asks first" "$(picked)" ""; combo left; combo right; combo enter; ok "danger: moving away takes it back" "$(picked)" ""; combo enter; ok "danger: the second time it runs" "$(picked)" "off open"
   page danger; combo right; combo right; combo enter; shot confirm-plain; combo enter; ok "confirm: without danger" "$(picked)" "wake open"
+  page danger; combo right; "$S" combo "$box" enter 1200 >/dev/null; sleep 0.2; ok "a key that is held does not answer its own question" "$(picked)" ""; combo enter; ok "(which was asked)" "$(picked)" "off open"
+  page danger; "$S" ptr "$box" move 950 400 >/dev/null; "$S" ptr "$box" move 960 402 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "danger: a click asks" "$(picked)" ""; "$S" ptr "$box" move 962 402 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "danger: the second one runs" "$(picked)" "off open"; "$S" ptr "$box" move 5 5 >/dev/null
   page keys; shot keys; combo alt+f; shot keys-asks; ok "keys: asks first" "$(picked)" ""; combo alt+d; ok "keys: another one runs at once" "$(picked)" "home off"
   page keys; combo alt+f; combo alt+f; ok "keys: the second time it runs" "$(picked)" "home forget"
   page leaves 1.6; shot leaves; page leaves; combo alt+f; shot leaves-asks; sleep 1.2; shot leaves-gone; ok "a question goes with its row" "$(same leaves leaves-gone)" 0; ok "(it was asked)" "$(same leaves-asks leaves-gone)" 1
@@ -135,6 +139,20 @@ plugins() {
   page notes; shot notes; combo enter; shot note; sleep 2.6; shot note-over; ok "note: is there" "$(same notes note)" 1; ok "note: the menu becomes higher" "$(($(height note) > $(height notes)))" 1; ok "note: but the field stays where it is" "$(begins note)" "$(begins notes)"; ok "note: and goes by itself" "$(same notes note-over)" 0
   combo enter; key x; key -k BackSpace; shot note-key; ok "note: or with the next key" "$(same notes note-key)" 0
   page notes; combo down; combo down; shot notes-third; page notes; combo down; combo enter; shot error; combo down; combo enter; shot error-over; ok "error: is there" "$(same notes error)" 1; ok "error: the next try takes it away" "$(same notes-third error-over)" 0
+  # However long a text is, the window has its width. The shadows are cut off, as they are wider below a higher menu
+  width() { magick "$SHOTS/$1.png" -shave 60x60 +repage -fuzz 12% -trim -format '%w' info:; }
+  page middle; shot width; page longest; shot longest; ok "long texts do not widen the window" "$(width longest)" "$(width width)"; combo alt+m; shot longest-asks; ok "nor does a long question" "$(width longest-asks)" "$(width width)"; combo right; combo enter; shot longest-error; ok "nor a long error" "$(width longest-error)" "$(width width)"
+  page folders; shot folders; combo down; combo down; combo down; combo down 0.5; shot folders-scrolled; combo enter; ok "tiles with two lines: four rows down" "$(picked)" "f17 open"
+  page tiles; shot tiles-one; page "tiles two"; shot tiles-two; ok "tiles with two lines: as high as those with one" "$(height tiles-two)" "$(height tiles-one)"
+  page asks; shot asks; combo enter; sleep 0.3; shot asks-busy; for i in asks asks-busy; do magick "$SHOTS/$i.png" -crop 600x120+1045+350 +repage "$SHOTS/$i-text.png"; done; ok "busy: the text beside a picture stays where it is" "$(same asks-text asks-busy-text)" 0
+  page late 0.3; key hello; sleep 0.9; ok "input query: what was typed before is told" "$(told query)" "ask hello"
+  page secret 0.3; key half; sleep 1.3; combo enter; ok "secret: half of one does not come back with its page" "$(told submit)" "password "
+  page found 0.3; key doc; sleep 1; combo enter; ok "other always: a row that comes later is better" "$(picked)" "docs open doc"
+  page search; key wmr; combo enter; ok "search title: letters of a title are no match" "$(picked)" ""; page order; key hall; combo enter; ok "sort none: nor is a row above the one that was meant" "$(picked)" "hall open hall"
+  page cards; key bd; combo left; key e; combo enter; ok "left moves the cursor in a text" "$(picked)" "r3 open bed"
+  page cards; key oo; combo right; combo left; combo enter; ok "left moves the selection back that right has moved" "$(picked)" "r3 open oo"
+  page cards; combo right; combo right; combo left; combo enter; ok "left and right in an empty field" "$(picked)" "r2 open"
+  page query; combo down; combo enter; "$S" combo "$box" backspace 1500 >/dev/null; sleep 0.2; ok "a held backspace does not leave the page" "$(told back)" ""; key -k BackSpace; ok "(which is empty)" "$(told back)" "q2 "
   page select 1.2; combo enter; ok "select: a row that comes later" "$(picked)" "third open"; combo enter; ok "select: again on the same page" "$(picked)" "third open,first open"
   page select 0; combo down 1; combo enter; ok "select: not if the user has moved" "$(picked)" "second open"
   page always; key doc; in_box '$1 menu pages cards'; sleep 0.5; ok "other arguments: the menu begins again" "$(state menu)" pages; combo enter; ok "other arguments: and nothing of the last one is left" "$(picked)" "r1 open"
@@ -152,8 +170,11 @@ plugins() {
 }
 launcher() {
   local run=$W/sandbox/run/$box today=$(($(date +%s) / 86400)); local used=$run/state/wayland-shell/launches.json; mkdir -p "${used%/*}"
-  # Opens it, types what is given and says what has started
-  start() { in_box 'rm -f /tmp/sbx/launched; $1 menu search'; sleep 0.5; [ -z "${1:-}" ] || key "$1"; [ -z "${2:-}" ] || shot "$2"; combo enter 0.5; in_box 'cat /tmp/sbx/launched'; }
+  # Opens it, types what is given and says what has started, as soon as it has. A busy machine takes longer
+  start() {
+    in_box 'for i in {1..60}; do [ "$($1 get | jq -r .states.menu)" = null ] && break; sleep 0.05; done; rm -f /tmp/sbx/launched; $1 menu search'; sleep 0.6; [ -z "${1:-}" ] || key "$1"; [ -z "${2:-}" ] || shot "$2"
+    combo enter 0.1; in_box 'for i in {1..100}; do [ -s /tmp/sbx/launched ] && break; sleep 0.05; done; sleep 0.2; cat /tmp/sbx/launched'
+  }
   rm -f "$used"; printf '%s\n' "3 qqtool-writer.desktop" "40 paint-qqtool.desktop" "not a line of rofi" >"$run/cache/rofi3.druncache"
   ok "launcher: starts with the order of rofi" "$(start "" launcher)" "Paint Qqtool"; ok "launcher: and counts from there" "$(jq -c '[.[] | add] | sort' "$used")" "[3,41]"
   ok "launcher: only the user can read it" "$(stat -c %a "$used")" 600

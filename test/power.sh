@@ -31,6 +31,7 @@ part() {
   combo enter; ok "power: the second one runs it, once" "$(ran)" shutdown; ok "power: and the window is closed" "$(state menu)" ""
   opens; combo enter; combo right; combo left; combo enter; ok "power: moving away takes the question back" "$(ran)" ""; combo enter; ok "power: then it is asked again" "$(ran)" shutdown
   opens; combo enter; key x; key -k BackSpace; combo enter; ok "power: typing takes it back too" "$(ran)" ""
+  opens; "$S" combo "$box" enter 1500 >/dev/null; sleep 0.3; ok "power: Enter that is held only asks" "$(ran)$(state menu)" power; combo enter; ok "power: and has to be pressed again" "$(ran)" shutdown
   opens; combo enter; combo esc; ok "power: Esc runs nothing" "$(ran)$(state menu)" ""
   opens; combo right; combo enter; combo enter; ok "power: Reboot" "$(ran)" reboot
   opens; combo right; combo right; shot power-moved; combo enter; ok "power: Suspend runs at once" "$(ran)" suspend
@@ -40,7 +41,7 @@ part() {
   opens; combo ctrl+e; combo ctrl+y; combo enter; combo enter; ok "power: and ctrl+y to the start" "$(ran)" shutdown
   opens; key bios; shot power-typed; combo enter; ok "power: Reboot to BIOS asks" "$(ran)" ""; combo enter; ok "power: by its name" "$(ran)" firmware
   opens; key qqq; sleep 1; shot power-none; combo enter; ok "power: other text does nothing" "$(ran)$(state menu)" power
-  opens; "$S" ptr "$box" move 950 400 >/dev/null; "$S" ptr "$box" move 960 402 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "power: a click on Reboot asks as well" "$(ran)" ""; "$S" ptr "$box" move 5 5 >/dev/null
+  opens; "$S" ptr "$box" move 950 400 >/dev/null; "$S" ptr "$box" move 960 402 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "power: a click on Reboot asks as well" "$(ran)" ""; "$S" ptr "$box" click >/dev/null; sleep 0.4; ok "power: and the second one runs it" "$(ran)" reboot; "$S" ptr "$box" move 5 5 >/dev/null
 
   settings "$entries"
   opens; shot power-entries; key windows; combo enter; shot power-entry-asks; ok "power: an entry asks its own question" "$(ran)" ""; combo enter; ok "power: an entry with wrap" "$(ran)" "wrap fake other one argument"
