@@ -64,7 +64,7 @@ struct Network { ssid: Vec<u8>, point: String, strength: u8, connected: bool, se
 
 /// A connection that NetworkManager has stored
 #[derive(Debug, Clone, PartialEq)]
-struct Known { ssid: Vec<u8>, timestamp: u64 }
+struct Known { ssid: Vec<u8>, timestamp: u64, kind: Kind }
 
 /// Something that we connect
 #[derive(Debug)]
@@ -474,7 +474,9 @@ impl Menu {
     fn join(&mut self, network: Network) {
         if self.tries.iter().any(|t| !t.old && t.network.ssid == network.ssid) { return }
         if let Some(connection) = self.knows(&network.ssid).first().map(|c| c.to_string()) {
-            return self.start(network, Some(connection.clone()), |number, _, device| Order::Activate { number, connection, device });
+            // What was stored counts, not what the network can do besides
+            let kind = self.known.iter().flatten().find(|(path, _)| **path == connection).map_or(network.kind, |(_, known)| known.kind);
+            return self.start(Network { kind, ..network }, Some(connection.clone()), |number, _, device| Order::Activate { number, connection, device });
         }
         if network.kind == Kind::Login { return self.fail(LOGIN.into()) }
         if network.kind.password() { self.at = At::Password { network, connection: None }; return }
@@ -604,7 +606,8 @@ fn settings(bus: &gio::DBusConnection, connection: &str) -> Answer<Settings> { O
 fn read(settings: &Settings) -> Option<Known> {
     let (connection, wifi) = (settings.get("connection")?, settings.get(KIND)?);
     if connection.get("type")?.str() != Some(KIND) || wifi.get("mode").is_some_and(|mode| mode.str() == Some("ap")) { return None }
-    Some(Known { ssid: wifi.get("ssid")?.get()?, timestamp: connection.get("timestamp").and_then(|t| t.get()).unwrap_or(0) })
+    let kind = match settings.get(SECURITY).and_then(|s| s.get("key-mgmt")?.str()) { None => Kind::Open, Some("wpa-psk") => Kind::Psk, Some("sae") => Kind::Sae, Some("owe") => Kind::Owe, Some("none") => Kind::Wep, Some(_) => Kind::Login };
+    Some(Known { ssid: wifi.get("ssid")?.get()?, timestamp: connection.get("timestamp").and_then(|t| t.get()).unwrap_or(0), kind })
 }
 
 /// The active connection, and the stored one
@@ -723,7 +726,7 @@ mod tests {
         let mut menu = Menu::new();
         told(&mut menu);
         menu.load(Ok(objects));
-        menu.done(Done::Known(known.iter().map(|n| (format!("/saved/{n}"), Known { ssid: n.as_bytes().into(), timestamp: 1 })).collect()));
+        menu.done(Done::Known(known.iter().map(|n| (format!("/saved/{n}"), Known { ssid: n.as_bytes().into(), timestamp: 1, kind: Kind::Psk })).collect()));
         told(&mut menu);
         orders(&mut menu);
         menu
@@ -790,11 +793,16 @@ mod tests {
     fn what_is_stored() {
         let wifi = |kind: &str, mode: &str| Settings::from([("connection".into(), HashMap::from([("type".into(), kind.to_variant()), ("id".into(), "Another name".to_variant()), ("timestamp".into(), 7u64.to_variant())])),
             (KIND.into(), HashMap::from([("ssid".into(), b"Attic".to_variant()), ("mode".into(), mode.to_variant())]))]);
-        assert_eq!(read(&wifi(KIND, "infrastructure")), Some(Known { ssid: b"Attic".into(), timestamp: 7 }));
+        assert_eq!(read(&wifi(KIND, "infrastructure")), Some(Known { ssid: b"Attic".into(), timestamp: 7, kind: Kind::Open }));
+        for (stored, kind) in [("wpa-psk", Kind::Psk), ("sae", Kind::Sae), ("none", Kind::Wep), ("owe", Kind::Owe), ("wpa-eap", Kind::Login)] {
+            let mut all = wifi(KIND, "infrastructure");
+            all.insert(SECURITY.into(), HashMap::from([("key-mgmt".to_string(), stored.to_variant())]));
+            assert_eq!(read(&all).map(|known| known.kind), Some(kind));
+        }
         assert_eq!((read(&wifi("vpn", "infrastructure")), read(&wifi(KIND, "ap")), read(&Settings::new())), (None, None, None));
         // The one that was used last
         let mut menu = with(world(30, AROUND), &[]);
-        menu.done(Done::Known([("/a", 1), ("/b", 9), ("/c", 5)].map(|(p, timestamp)| (p.to_string(), Known { ssid: b"Guest".into(), timestamp })).into()));
+        menu.done(Done::Known([("/a", 1), ("/b", 9), ("/c", 5)].map(|(p, timestamp)| (p.to_string(), Known { ssid: b"Guest".into(), timestamp, kind: Kind::Open })).into()));
         assert_eq!(menu.knows(b"Guest"), ["/b", "/c", "/a"]);
     }
 
@@ -881,8 +889,9 @@ mod tests {
         assert_eq!(orders(&mut menu), [Order::Know(vec![]), Order::Scan { device: WLAN.into() }]);
         pick(&mut menu, "Café", "connect");
         assert_eq!((orders(&mut menu).len(), page(&menu).id.as_str()), (0, "main"), "it may not need a password");
-        menu.done(Done::Known([("/saved".to_string(), Known { ssid: "Café".into(), timestamp: 0 })].into()));
+        menu.done(Done::Known([("/saved".to_string(), Known { ssid: "Café".into(), timestamp: 0, kind: Kind::Sae })].into()));
         assert!(matches!(orders(&mut menu).as_slice(), [Order::Activate { .. }]));
+        assert_eq!(menu.tries[0].network.kind, Kind::Sae, "as it is stored, although the network also has WPA2");
     }
 
     #[test]

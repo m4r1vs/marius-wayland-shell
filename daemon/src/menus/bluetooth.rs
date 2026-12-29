@@ -402,7 +402,7 @@ impl Menu {
                 if let Some(path) = path { self.at = At::Device(path); self.select = Some("connected".into()) }
             }
             ("power-off", At::Main, Some(path)) if self.turning.is_none() => { self.turning = Some(false); self.orders.push(Order::Set { path, property: "Powered", on: false }) }
-            ("scan", At::Main, _) => self.orders.push(Order::Scan(!(self.scan || self.is("Discovering")))),
+            ("scan", At::Main, Some(_)) => self.orders.push(Order::Scan(!(self.scan || self.is("Discovering")))),
             ("pairable", At::Main, Some(path)) => self.orders.push(Order::Set { path, property: "Pairable", on: !self.is("Pairable") }),
             ("discoverable", At::Main, Some(path)) => self.orders.push(Order::Set { path, property: "Discoverable", on: !self.is("Discoverable") }),
             _ => {}

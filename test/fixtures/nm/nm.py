@@ -38,12 +38,13 @@ PSK, EAP, SAE, OWE = 0x100, 0x200, 0x400, 0x800
 NETWORKS = [
     ("Studio", 82, 1, 0, PSK), ("Studio", 40, 1, 0, PSK), ("Café Nord", 67, 1, 0, PSK | SAE), ("Guest", 58, 0, 0, 0), ("", 50, 1, 0, PSK),
     ("Attic", 48, 1, PSK, PSK), ("campus", 44, 1, 0, EAP), ("Old Bridge", 35, 1, 0, 0), ("Future", 28, 1, 0, SAE), ("No Address", 22, 0, 0, 0),
-    ("Two\nLines", 12, 0, 0, OWE), ("Far Away", 4, 1, 0, PSK),
+    ("Two\nLines", 12, 0, 0, OWE), ("Loft", 8, 1, 0, PSK | SAE), ("Far Away", 4, 1, 0, PSK),
 ]
 LATE = [("Late Riser", 60, 1, 0, PSK), ("Bus 42", 18, 0, 0, 0)]
 # The name of a connection is only a name: that of the attic is another one, and the VPN is no network of the list
 CONNECTIONS = [
     ("Studio", "802-11-wireless", "Studio", PASSWORD, 300), ("Home 1", "802-11-wireless", "Attic", "an old one", 200),
+    ("Loft", "802-11-wireless", "Loft", "an old one", 20),
     ("Café Nord", "vpn", None, None, 100), ("Cable", "802-3-ethernet", None, None, 50),
 ]
 STATE = {"count": 0, "try": 0, "active": None, "secrets": {}, "timer": None}
@@ -364,7 +365,7 @@ def load(mock, parameters):
     add(ROOT + "/Devices/1", DEVICE, {"Interface": "eth0", "DeviceType": dbus.UInt32(1), "State": dbus.UInt32(100), "ActiveConnection": NONE}, DBusMockObject)
     for name, kind, network, secret, timestamp in CONNECTIONS:
         path = add(ROOT + "/Settings/*", SAVED, {"Unsaved": False, "Flags": dbus.UInt32(0), "Filename": ""}, Saved)
-        the(path).settings = complete(name, kind, network, timestamp, {"key-mgmt": "wpa-psk"} if network else None)
+        the(path).settings = complete(name, kind, network, timestamp, {"key-mgmt": "sae" if network == "Loft" else "wpa-psk"} if network else None)
         STATE["secrets"][path] = secret
     if parameters.get("wifi", True):
         plug(10 if not parameters.get("managed", True) else 30 if on else 20)
