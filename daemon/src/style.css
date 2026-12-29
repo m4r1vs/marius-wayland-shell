@@ -12,7 +12,7 @@ window { background: none; color: var(--on-surface); }
 .search blob { color: var(--accent); transition: color 200ms; }
 .search overlay label { color: var(--on-accent); font-size: 28px; }
 .search text { font-size: 28px; caret-color: var(--accent); }
-.search text placeholder { color: inherit; }
+.search text placeholder { color: alpha(var(--on-accent-container), 0.6); }
 .status { font-size: 18px; font-weight: 500; font-feature-settings: "tnum"; }
 .status.confirm { padding: 8px 18px; margin-right: -16px; border-radius: 24px; background: var(--error); color: var(--on-error); font-weight: 600; }
 
