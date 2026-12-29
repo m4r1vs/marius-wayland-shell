@@ -50,7 +50,7 @@ message! {
     }
     Row {
         id: String, title: String, subtitle: Option<String>, hint: Option<String>, keywords: Option<String>,
-        icon: Option<Icon>, image: Option<PathBuf>, state: Vec<State>, section: Option<String>, actions: Vec<Action>,
+        icon: Option<Icon>, image: Option<PathBuf>, state: Vec<State>, section: Option<String>, actions: Vec<Action>, weight: f64,
     }
     /// Only what changes. An empty string or list removes something
     Update {

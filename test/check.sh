@@ -5,7 +5,7 @@ W=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); S=$W/sandbox/sandbox.sh; B
 if [ $# = 0 ]; then
   (cd "$W" && cargo build --release) || exit
   "$S" list >/dev/null; jobs=(); logs=$(mktemp -d)
-  for part in programs shell grid clipboard; do
+  for part in programs shell grid clipboard launcher; do
     ("$W/test/restart.sh" "check-$part" && "$0" "$part"; code=$?; NAME=check-$part "$W/test/try.sh" stop >/dev/null; exit $code) >"$logs/$part" 2>&1 & jobs+=($!)
   done
   bad=0; for job in "${jobs[@]}"; do wait "$job" || bad=1; done
@@ -67,5 +67,19 @@ clipboard() {
   in_box '$1 menu search'; sleep 0.5; key zzz; combo enter 0.5; ok "launcher: starts a program" "$(in_box 'grep -c ^HOME= /tmp/sbx/launched')" 1; ok "launcher: without the variables of the shell" "$(in_box 'grep -cE "^(WAYLAND_SHELL_|GDK_PIXBUF_MODULE_FILE)" /tmp/sbx/launched')" 0
   in_box '$1 menu search'; sleep 0.5; shot search; combo down; combo down 0.4; shot search-moved; combo esc
   in_box '$1 menu bluetooth'; sleep 0.8; shot bluetooth; combo esc
+}
+launcher() {
+  local run=$W/sandbox/run/$box today=$(($(date +%s) / 86400)); local used=$run/state/wayland-shell/launches.json; mkdir -p "${used%/*}"
+  # Opens it, types what is given and says what has started
+  start() { in_box 'rm -f /tmp/sbx/launched; $1 menu search'; sleep 0.5; [ -z "${1:-}" ] || key "$1"; [ -z "${2:-}" ] || shot "$2"; combo enter 0.5; in_box 'cat /tmp/sbx/launched'; }
+  rm -f "$used"; printf '%s\n' "3 qqtool-writer.desktop" "40 paint-qqtool.desktop" "not a line of rofi" >"$run/cache/rofi3.druncache"
+  ok "launcher: starts with the order of rofi" "$(start "" launcher)" "Paint Qqtool"; ok "launcher: and counts from there" "$(jq -c '[.[] | add] | sort' "$used")" "[3,41]"
+  ok "launcher: only the user can read it" "$(stat -c %a "$used")" 600
+  echo "9000 qqtool-writer.desktop" >"$run/cache/rofi3.druncache"; ok "launcher: reads rofi only once" "$(start)" "Paint Qqtool"
+  ok "launcher: a used one wins while typing" "$(start qqt launcher-typed)" "Paint Qqtool"; ok "launcher: the whole name wins over that" "$(start qqtool)" Qqtool
+  echo '{}' >"$used"; ok "launcher: without a history the match decides" "$(start qqt)" Qqtool
+  echo '{}' >"$used"; start "qqtool wri" >/dev/null; ok "launcher: what was started is first at the next opening" "$(start)" "Qqtool Writer"
+  echo "{\"qqtool-writer.desktop\":{\"$((today - 60))\":1000000},\"paint-qqtool.desktop\":{\"$((today - 7))\":100}}" >"$used"; ok "launcher: 100 last week come before a million two months ago" "$(start)" "Paint Qqtool"
+  echo '{"qqtool.desktop":{' >"$used"; ok "launcher: a damaged history is an empty one" "$(start "paint q")" "Paint Qqtool"; ok "launcher: and is replaced" "$(jq -c . "$used")" "{\"paint-qqtool.desktop\":{\"$today\":1}}"
 }
 "$1"; exit $bad

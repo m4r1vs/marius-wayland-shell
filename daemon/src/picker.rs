@@ -84,11 +84,15 @@ pub struct Picker {
     model: RefCell<Model>,
 }
 
-/// Every word has to be somewhere. Start of the title, start of a word, inside of it, the rest
-fn score(item: &Item, words: &[&str]) -> Option<i32> {
+/// Every word has to be somewhere. Start of the title, start of a word, inside of it, the rest.
+/// For a row that is used, the start of a word is as good as that of the title, so only the use decides between those.
+/// `full`, the whole title, is always the best match
+fn score(item: &Item, words: &[&str], full: Option<&str>) -> Option<i32> {
+    if full == Some(&item.title) { return Some(i32::MAX) }
+    let weight = item.row.weight.clamp(0.0, 1.0);
     words.iter().map(|word| Some(match item.title.find(word) {
         Some(0) => 1000,
-        Some(at) if !item.title[..at].ends_with(char::is_alphanumeric) => 700,
+        Some(at) if !item.title[..at].ends_with(char::is_alphanumeric) => 700 + (300.0 * (weight * 4.0).min(1.0)) as i32,
         Some(_) => 400,
         None if item.more.contains(word) => 200,
         None if words.len() == 1 => {
@@ -97,7 +101,11 @@ fn score(item: &Item, words: &[&str]) -> Option<i32> {
             left.peek().is_none().then_some(0)?
         }
         None => return None,
-    })).sum::<Option<i32>>().map(|s| s - item.title.len().min(150) as i32)
+    })).sum::<Option<i32>>().map(|s| {
+        // Letters that are only somewhere in the title are hardly a match. The length decides between rows that are used as little
+        let most = if s == 0 { 100.0 } else { 500.0 };
+        s + (most * weight) as i32 - (item.title.len().min(150) as f64 * (1.0 - weight)) as i32
+    })
 }
 
 impl Picker {
@@ -552,7 +560,8 @@ impl Picker {
             let mut guard = self.model.borrow_mut();
             let m = &mut *guard;
             let words: Vec<&str> = if m.view.input == Input::Filter { query.split_whitespace().collect() } else { vec![] };
-            let mut found: Vec<(i32, usize)> = m.items.iter().enumerate().filter_map(|(i, item)| Some((score(item, &words)?, i))).collect();
+            let full = m.items.iter().any(|item| item.row.weight > 0.0).then_some(query.as_str());
+            let mut found: Vec<(i32, usize)> = m.items.iter().enumerate().filter_map(|(i, item)| Some((score(item, &words, full)?, i))).collect();
             if !words.is_empty() && m.view.sort == Sort::Match { found.sort_by_key(|(score, _)| -score) }
             m.shown = found.into_iter().map(|(_, i)| i).collect();
             let known = m.selected.as_ref().and_then(|id| m.index.get(id)).is_some_and(|i| m.shown.contains(i));
@@ -809,5 +818,46 @@ impl Model {
         // A grid only ever shows whole rows
         let near = if self.grid() { 0.0 } else { 40.0f64.min((tall - r.h).max(0.0) / 2.0) };
         self.motion.scroll.target = self.motion.scroll.target.max(r.y + r.h + near - tall).min((r.y - near).max(0.0)).clamp(0.0, end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The titles in the order for `query`, each with its weight
+    fn found(query: &str, rows: &[(&'static str, f64)]) -> Vec<&'static str> {
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let full = rows.iter().any(|(_, weight)| *weight > 0.0).then_some(query);
+        let mut found: Vec<_> = rows.iter().filter_map(|&(title, weight)| {
+            let item = Item { row: Row { weight, ..Row::new(title, title) }, title: title.to_lowercase(), more: "tool".into(), height: 0.0, measured: false, version: 0 };
+            Some((score(&item, &words, full)?, title))
+        }).collect();
+        found.sort_by_key(|(score, _)| -score);
+        found.into_iter().map(|(_, title)| title).collect()
+    }
+
+    #[test]
+    fn without_weights_only_the_match_counts() {
+        assert_eq!(found("note", &[("Keynote", 0.0), ("Big Notes", 0.0), ("Notebook", 0.0), ("Notes", 0.0)]), ["Notes", "Notebook", "Big Notes", "Keynote"]);
+        assert_eq!(found("note", &[("Notes", 0.0), ("None other", 0.0)]), ["Notes", "None other"]);
+    }
+
+    #[test]
+    fn used_ones_win_among_matches() {
+        assert_eq!(found("note", &[("Notes", 0.0), ("Big Notes", 0.8)]), ["Big Notes", "Notes"]);
+        // Once some weeks ago is not enough for that
+        assert_eq!(found("note", &[("Notes", 0.0), ("Big Notes", 0.1)]), ["Notes", "Big Notes"]);
+        // Of two that are used, the one that is used more
+        assert_eq!(found("note", &[("Notes", 0.4), ("Big Notes", 0.6)]), ["Big Notes", "Notes"]);
+        // The use counts more than the length
+        assert_eq!(found("note", &[("Notes", 0.9), ("Notes of a very long title", 0.93)]), ["Notes of a very long title", "Notes"]);
+    }
+
+    #[test]
+    fn the_match_still_matters() {
+        assert_eq!(found("notes", &[("Notes and more", 1.0), ("Notes", 0.0)]), ["Notes", "Notes and more"]);
+        assert_eq!(found("note", &[("Keynote", 1.0), ("Notes", 0.0)]), ["Notes", "Keynote"]);
+        assert_eq!(found("note", &[("Nice old text editor", 1.0), ("Keynote", 0.0)]), ["Keynote", "Nice old text editor"]);
     }
 }

@@ -23,11 +23,12 @@ programs.wayland-shell = {
 Then bind keys to `wayland-shell menu search`, `wayland-shell menu clipboard` and `wayland-shell menu emoji`. The clipboard history is that of `cliphist`, which has to be set up. All options are in [nix/home-manager.nix](nix/home-manager.nix).
 
 - **Colors:** `theme` is a JSON file with the color roles of Material 3 for `dark` and `light`, like [daemon/src/theme.json](daemon/src/theme.json). The shell follows changes of the file and the dark mode of the system.
+- **Order of the launcher:** what you start often and lately comes first, also among the matches while typing. It begins with the counts of rofi, if there are any. Which program was started how often on which day is in `~/.local/state/wayland-shell/launches.json` and nowhere else; days are dropped after three months.
 - **Own menus:** `… | wayland-shell pick` for a script, [docs/PLUGINS.md](docs/PLUGINS.md) for everything else.
 
 ## Work on it
 
-`nix develop -c cargo build --release`, then `test/check.sh` presses real keys in four sandboxes at once, which takes under a minute. `nix flake check` also checks the examples of [docs/PROTOCOL.md](docs/PROTOCOL.md) and the module. `test/rep.sh` and `test/soak.sh` measure openings and memory in a sandbox that `test/restart.sh NAME` has started.
+`nix develop -c cargo build --release`, then `test/check.sh` presses real keys in five sandboxes at once, which takes under a minute. `nix flake check` also checks the examples of [docs/PROTOCOL.md](docs/PROTOCOL.md) and the module. `test/rep.sh` and `test/soak.sh` measure openings and memory in a sandbox that `test/restart.sh NAME` has started.
 
 | | |
 |---|---|

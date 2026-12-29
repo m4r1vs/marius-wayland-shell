@@ -1,5 +1,5 @@
 //! Menus of the shell itself. They are back ends like all others, only without a process.
-use crate::server::Backend;
+use crate::{history, server::Backend};
 use gtk4::{gio, glib, prelude::*};
 use protocol::*;
 use std::{env, fs, io::{self, Write}, os::unix::fs::DirBuilderExt, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Mutex, OnceLock}, thread};
@@ -8,7 +8,7 @@ pub fn find(name: &str) -> Option<fn(&Backend)> {
     match name { "search" => Some(search), "clipboard" => Some(clipboard), "emoji" => Some(emoji), _ => None }
 }
 
-/// The programs from last time. Only their names, so there is nothing private in it
+/// The programs from last time by name, without how often they are used
 static APPS: Mutex<Vec<Row>> = Mutex::new(Vec::new());
 
 pub fn read_apps() -> Vec<Row> {
@@ -27,16 +27,16 @@ pub fn read_apps() -> Vec<Row> {
 fn search(window: &Backend) {
     window.send(ToShell::View(Box::new(View { id: "search".into(), placeholder: Some("Launch a Program…".into()), ..Default::default() })));
     let old = APPS.lock().expect("apps").clone();
-    window.send(ToShell::Rows(old.clone()));
+    let weights = history::weights();
+    window.send(ToShell::Rows(history::order(old.clone(), &weights)));
     let new = read_apps();
-    if new != old { window.send(ToShell::Clear(Empty {})); window.send(ToShell::Rows(new)); }
+    if new != old { window.send(ToShell::Clear(Empty {})); window.send(ToShell::Rows(history::order(new, &weights))); }
     window.send(ToShell::Done(Empty {}));
     while let Some(event) = window.next() {
         let FromShell::Pick(pick) = event else { continue };
         window.send(ToShell::Close(Empty {}));
-        if let Some(app) = gio_unix::DesktopAppInfo::new(&pick.id) && let Err(error) = launch(&app) {
-            eprintln!("could not start {}: {error}", pick.id);
-        }
+        let Some(app) = gio_unix::DesktopAppInfo::new(&pick.id) else { continue };
+        match launch(&app) { Ok(()) => history::started(&pick.id), Err(error) => eprintln!("could not start {}: {error}", pick.id) }
     }
 }
 

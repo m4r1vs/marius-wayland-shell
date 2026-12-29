@@ -21,6 +21,10 @@ jq -n --arg bluetooth "$B/menu-bluetooth-demo" --arg env "$W/test/env.sh" '{
 }' >"$conf/wayland-shell/menus.json"
 mkdir -p "$W/sandbox/run/$name/data/applications"
 printf '[Desktop Entry]\nType=Application\nName=Zzz Environment\nExec=sh -c "env >/tmp/sbx/launched"\n' >"$W/sandbox/run/$name/data/applications/zzz.desktop"
+# Three that a search for qqtool finds: as the whole title, at its start and at the start of a word
+for app in "Qqtool" "Qqtool Writer" "Paint Qqtool"; do
+  id=${app,,}; printf '[Desktop Entry]\nType=Application\nName=%s\nExec=sh -c "echo %s >/tmp/sbx/launched"\n' "$app" "$app" >"$W/sandbox/run/$name/data/applications/${id// /-}.desktop"
+done
 env=(-e CLIPHIST_DB_PATH=/tmp/clip.db -e "WAYLAND_SHELL_PASTE=${PASTE:-wtype -M ctrl v -m ctrl}" -e "WAYLAND_SHELL_MOTION=${MOTION:-standard}"
   -e "WAYLAND_SHELL_FONT=${FONT:-\"SFProDisplay Nerd Font\", sans-serif}")
 "$S" exec "$name" "${env[@]}" -- "$W/test/clip.sh"

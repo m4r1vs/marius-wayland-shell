@@ -2,6 +2,7 @@
 mod blob;
 mod builtin;
 mod cell;
+mod history;
 mod picker;
 mod server;
 mod spring;
@@ -53,7 +54,7 @@ fn main() -> glib::ExitCode {
         let (window, events) = async_channel::unbounded();
         let warm = window.clone();
         if let Err(error) = server::listen(window) { eprintln!("{error}"); std::process::exit(1) }
-        thread::spawn(move || { let mut rows = builtin::read_apps(); rows.truncate(12); let _ = warm.send_blocking(server::Event::Warm(rows)); });
+        thread::spawn(move || { let mut rows = history::order(builtin::read_apps(), &history::weights()); rows.truncate(12); let _ = warm.send_blocking(server::Event::Warm(rows)); });
         glib::spawn_future_local(async move {
             let _keep = theme;
             while let Ok(event) = events.recv().await {

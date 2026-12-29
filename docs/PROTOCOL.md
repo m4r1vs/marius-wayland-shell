@@ -62,6 +62,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 {"view": {"id": "password", "layout": "prompt", "parent": "main", "input": "secret", "placeholder": "Password for Café"}}
 {"view": {"id": "clipboard", "lines": 8, "accent": "tertiary", "sort": "none", "empty": "Nothing was copied yet", "actions": [{"id": "paste", "label": "Paste"}, {"id": "delete", "label": "Delete", "key": "alt+x", "confirm": "Delete?", "danger": true}]}}
 {"row": {"id": "device:AA", "title": "Headphones", "hint": "Connected · 80%", "icon": {"name": "headphones"}, "state": ["active"]}}
+{"row": {"id": "notes.desktop", "title": "Notes", "icon": {"app": "notes"}, "weight": 0.8}}
 {"rows": [{"id": "c1", "title": "#DBE99B", "icon": {"color": "#DBE99B"}}, {"id": "p1", "title": "3 MiB png", "image": "/run/user/1000/thumb.png"}]}
 {"update": {"id": "device:AA", "hint": "Connected · 79%"}}
 {"remove": ["device:BB"]}
@@ -87,7 +88,9 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `status` | something worth knowing on the right of the search field, such as `2 connected`. Nothing if it is not set |
 | `title`, `text`, `placeholder`, `empty`, `icon` | content |
 
-**A row** has `id` (required), `title`, `subtitle`, `hint`, `keywords` (searched, not shown), `icon`, `image`, `state` (`active`, `urgent`, `disabled`), `section` and `actions`. All text is plain. A row with a known `id` replaces it. An `icon` is a `name` from our own table (a glyph here, an SF Symbol on macOS), an `app` icon, a `path`, a `text` such as an emoji, or a `color`.
+**A row** has `id` (required), `title`, `subtitle`, `hint`, `keywords` (searched, not shown), `icon`, `image`, `state` (`active`, `urgent`, `disabled`), `section`, `actions` and `weight`. All text is plain. A row with a known `id` replaces it. An `icon` is a `name` from our own table (a glyph here, an SF Symbol on macOS), an `app` icon, a `path`, a `text` such as an emoji, or a `color`.
+
+`weight` says how much a row is used, from 0 (or not set) to 1. While searching with `sort` `match`, it decides between rows that match at the start of a word, and a row with a high one can come before a better match without one, but never before a row whose whole title was typed. Without a text, rows stay in the order in which they were sent.
 
 **The first action is Enter.** Others have a key. `confirm` asks on the first press and runs on the second.
 
