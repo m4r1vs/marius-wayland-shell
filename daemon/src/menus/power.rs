@@ -11,7 +11,8 @@ pub const READY: bool = true;
 
 /// What only some machines can do, and how logind is asked for it. It only answers, nothing happens
 const ASKED: [(&str, &str); 2] = [("hibernate", "CanHibernate"), ("bios", "CanRebootToFirmwareSetup")];
-/// The window waits 40 ms for its first rows, so those that are sure come before that
+/// The window waits 40 ms for its first rows, so they come before that. What has no answer yet is there as well, but
+/// cannot be chosen
 const FIRST: Duration = Duration::from_millis(30);
 /// Then it is taken as a yes
 const PATIENCE: Duration = Duration::from_millis(300);
@@ -46,8 +47,14 @@ fn entries(settings: &serde_json::Value) -> Result<Vec<Entry>, String> {
         ends("shutdown", "Shut down", shutdown), ends("reboot", "Reboot", reboot), keeps("suspend", "Suspend", suspend), keeps("hibernate", "Hibernate", hibernate),
         keeps("lockscreen", "Lock screen", lock), ends("bios", "Reboot to BIOS", firmware),
     ];
-    // As with rows: a known id replaces what is there. So what is shown is always what runs
-    for entry in entries { match all.iter_mut().find(|e| e.id == entry.id) { Some(old) => *old = entry, None => all.push(entry) } }
+    // As with rows: a known id replaces what is there. So what is shown is always what runs. What it does not say stays as
+    // it was: another title for `shutdown` must not turn off the machine without a question. An empty question is none
+    for entry in entries {
+        match all.iter_mut().find(|e| e.id == entry.id) {
+            Some(old) => *old = Entry { icon: entry.icon.or(old.icon.take()), confirm: entry.confirm.or(old.confirm.is_some().then(|| format!("{}?", entry.title))), danger: entry.danger || old.danger, keeps_session: entry.keeps_session || old.keeps_session, wrap: entry.wrap || old.wrap, ..entry },
+            None => all.push(entry),
+        }
+    }
     for entry in &mut all {
         if entry.id.is_empty() || entry.title.is_empty() { return Err("an entry has no id or no title".into()) }
         if entry.run.is_empty() { return Err(format!("there is no command for {}", entry.title)) }
@@ -56,9 +63,10 @@ fn entries(settings: &serde_json::Value) -> Result<Vec<Entry>, String> {
     Ok(all)
 }
 
-fn row(entry: &Entry) -> Row {
+/// `off`: it cannot be chosen, or not yet
+fn row(entry: &Entry, off: bool) -> Row {
     Row {
-        icon: entry.icon.as_deref().and_then(Icon::name), keywords: entry.keywords.clone(), state: if entry.keeps_session { vec![State::Active] } else { vec![] },
+        icon: entry.icon.as_deref().and_then(Icon::name), keywords: entry.keywords.clone(), state: [(entry.keeps_session, State::Active), (off, State::Disabled)].into_iter().filter_map(|(on, state)| on.then_some(state)).collect(),
         actions: vec![Action { confirm: entry.confirm.clone().filter(|c| !c.is_empty()), danger: entry.danger, ..Action::new("run", &entry.title) }],
         ..Row::new(&entry.id, &entry.title)
     }
@@ -101,43 +109,41 @@ fn menu(window: &Backend, pump: &Pump<(&'static str, bool)>, logind: &'static st
             return
         }
     };
-    let mut columns = view(all.len());
-    window.send(ToShell::View(Box::new(columns.clone())));
-    let (start, mut waits, mut cannot, mut open) = (Instant::now(), vec![], vec![], ASKED.map(|(id, _)| id).to_vec());
-    waits.extend([PATIENCE, FIRST]);
+    let page = view(all.len());
+    window.send(ToShell::View(Box::new(page.clone())));
+    let (start, mut open, mut cannot) = (Instant::now(), ASKED.map(|(id, _)| id).to_vec(), vec![]);
     for (id, method) in ASKED { pump.job(move |bus| (id, can(bus, logind, method))) }
-    let mut show = |without: &[&str]| {
-        let rows: Vec<Row> = all.iter().filter(|e| !without.contains(&e.id.as_str())).map(row).collect();
-        let new = view(rows.len());
-        if new != columns { columns = new; window.send(ToShell::View(Box::new(columns.clone()))); }
-        window.send(ToShell::Set(rows));
-    };
+    // Once they are there no tile comes, goes or moves: the same keys always reach the same one, whatever logind says and
+    // when. The page is not sent again either, as that would take back a question
+    let mut tiles: Vec<&Entry> = vec![];
     let entry = loop {
-        let limit = waits.last().filter(|_| !open.is_empty()).map(|end| end.saturating_sub(start.elapsed()));
+        let limit = (!open.is_empty()).then(|| if tiles.is_empty() { FIRST } else { PATIENCE }.saturating_sub(start.elapsed()));
         match pump.next(limit) {
             Happened::Closed => return,
-            Happened::Shell(FromShell::Pick(pick)) => if let Some(entry) = all.iter().find(|e| e.id == pick.id) { break entry },
+            Happened::Shell(FromShell::Pick(pick)) => if let Some(entry) = all.iter().find(|e| e.id == pick.id) { break entry } else { continue },
             // One that is too late changes nothing, the user may be about to choose
             Happened::Job((id, can)) if open.contains(&id) => {
                 open.retain(|o| *o != id);
                 if !can { cannot.push(id) }
-                if open.is_empty() { show(&cannot) }
+                if tiles.is_empty() && !open.is_empty() { continue }
             }
-            Happened::Time => {
-                waits.pop();
-                if waits.is_empty() { open.clear() }
-                show(&[&cannot[..], &open[..]].concat());
-            }
-            _ => {}
+            Happened::Time => if !tiles.is_empty() { open.clear() },
+            _ => continue,
         }
+        if tiles.is_empty() {
+            tiles = all.iter().filter(|e| !cannot.contains(&e.id.as_str())).collect();
+            let fewer = view(tiles.len());
+            if fewer != page { window.send(ToShell::View(Box::new(fewer))); }
+        }
+        window.send(ToShell::Set(tiles.iter().map(|e| row(e, open.contains(&e.id.as_str()) || cannot.contains(&e.id.as_str()))).collect()));
     };
     window.send(ToShell::Close(Empty {}));
     // First the window goes, then what may take a while. Nothing that it could still say would change that
     while !matches!(pump.next(Some(Duration::from_secs(1))), Happened::Closed | Happened::Time) {}
     #[cfg(test)]
     tests::only_fakes(entry);
-    // What comes before it can wait for programs to end, and only then the real command can fail
-    let limit = Duration::from_secs(if entry.wrap { 20 } else { 5 });
+    // What ends the session can first wait for programs to end, and only then the real command can fail
+    let limit = Duration::from_secs(if entry.wrap || !entry.keeps_session { 20 } else { 5 });
     if let Some(error) = run::attempt(&entry.run, &entry.title, limit) { notify(&complaint(entry), &error, "dialog-error", true) }
 }
 
@@ -178,7 +184,8 @@ mod tests {
             "lockscreen | Lock screen | - | keeps | loginctl lock-session", "bios | Reboot to BIOS | Reboot to BIOS? | ends | systemctl reboot --firmware-setup",
         ]);
         for entry in &all {
-            let row = row(entry);
+            assert!(std::panic::catch_unwind(|| only_fakes(entry)).is_err(), "{} is no fake", entry.id);
+            let row = row(entry, false);
             assert_eq!((row.state == [State::Active], row.actions[0].confirm.is_some(), row.actions[0].danger), (entry.keeps_session, !entry.keeps_session, !entry.keeps_session), "{}", entry.id);
             assert_eq!(row.icon, Icon::name(&entry.id));
         }
@@ -189,16 +196,21 @@ mod tests {
         let settings = json!({"lock": ["mylock"], "wrap": ["first", "--now"], "entries": [
             {"id": "windows", "title": "Windows", "icon": "windows", "keywords": "reboot into Windows", "confirm": "Reboot into Windows?", "danger": false, "keepsSession": false, "wrap": true, "run": ["other", "x y"]},
             {"id": "exit", "title": "Log out", "icon": "close", "keywords": "", "confirm": null, "keepsSession": true, "run": ["bye"]},
-            {"id": "reboot", "title": "Restart", "run": ["again"]}]});
+            {"id": "reboot", "title": "Restart", "run": ["again"]}, {"id": "lockscreen", "title": "Lock", "icon": "key", "confirm": "Lock it?", "run": ["mylock"]}, {"id": "bios", "title": "Firmware", "confirm": "", "run": ["setup"]}]});
         let all = entries(&settings).expect("settings");
         let run = |id: &str| all.iter().find(|e| e.id == id).expect("an entry").run.join("|");
         assert_eq!(all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["shutdown", "reboot", "suspend", "hibernate", "lockscreen", "bios", "windows", "exit"]);
-        assert_eq!((run("shutdown"), run("bios"), run("windows")), ("first|--now|systemctl|poweroff".into(), "first|--now|systemctl|reboot|--firmware-setup".into(), "first|--now|other|x y".into()));
+        assert_eq!((run("shutdown"), run("bios"), run("windows")), ("first|--now|systemctl|poweroff".into(), "first|--now|setup".into(), "first|--now|other|x y".into()));
         assert_eq!((run("lockscreen"), run("suspend"), run("hibernate"), run("exit")), ("mylock".into(), "systemctl|suspend".into(), "systemctl|hibernate".into(), "bye".into()));
-        assert_eq!((run("reboot"), all[1].title.as_str()), ("again".into(), "Restart"));
-        let windows = row(&all[6]);
+        // In the place of a row of ours, which loses its question only if that is said
+        assert_eq!((run("reboot"), all[1].title.as_str(), &all[1].icon), ("first|--now|again".into(), "Restart", &Some("reboot".into())));
+        let reboot = &row(&all[1], false).actions[0];
+        assert_eq!((reboot.confirm.as_deref(), reboot.danger), (Some("Restart?"), true));
+        assert_eq!((row(&all[4], false).actions[0].confirm.clone(), all[4].keeps_session, &all[4].icon), (Some("Lock it?".into()), true, &Some("key".into())));
+        assert_eq!(row(&all[5], false).actions[0].confirm, None);
+        let windows = row(&all[6], false);
         assert_eq!((windows.keywords.as_deref(), windows.actions[0].confirm.as_deref(), windows.actions[0].danger), (Some("reboot into Windows"), Some("Reboot into Windows?"), false));
-        assert_eq!((row(&all[7]).actions[0].confirm.clone(), row(&all[7]).state), (None, vec![State::Active]));
+        assert_eq!((row(&all[7], false).actions[0].confirm.clone(), row(&all[7], false).state, row(&all[7], true).state), (None, vec![State::Active], vec![State::Active, State::Disabled]));
         assert_eq!([5, 6, 7, 8].map(|n| view(n).columns), [3, 3, 4, 4]);
     }
 
@@ -231,10 +243,12 @@ mod tests {
         fn yes(window: &Backend) { Pump::run(window.events.clone(), |pump| menu(window, pump, "org.example.LoginYes")) }
         fn no(window: &Backend) { Pump::run(window.events.clone(), |pump| menu(window, pump, "org.example.LoginNo")) }
         fn slow(window: &Backend) { Pump::run(window.events.clone(), |pump| menu(window, pump, "org.example.LoginSlow")) }
+        fn late(window: &Backend) { Pump::run(window.events.clone(), |pump| menu(window, pump, "org.example.LoginLate")) }
         fn nobody(window: &Backend) { Pump::run(window.events.clone(), |pump| menu(window, pump, "org.example.LoginNobody")) }
-        Menu::start(match logind { "yes" => yes, "no" => no, "slow" => slow, _ => nobody }, &[], settings)
+        Menu::start(match logind { "yes" => yes, "no" => no, "slow" => slow, "late" => late, _ => nobody }, &[], settings)
     }
-    fn ids(message: ToShell) -> String { let ToShell::Set(rows) = message else { panic!("no rows") }; rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join(" ") }
+    /// Those that cannot be chosen are in brackets
+    fn ids(message: ToShell) -> String { let ToShell::Set(rows) = message else { panic!("no rows") }; rows.iter().map(|r| if r.state.contains(&State::Disabled) { format!("[{}]", r.id) } else { r.id.clone() }).collect::<Vec<_>>().join(" ") }
     const XML: &str = "<node><interface name='org.freedesktop.login1.Manager'><method name='CanHibernate'><arg type='s' direction='out'/></method><method name='CanRebootToFirmwareSetup'><arg type='s' direction='out'/></method></interface></node>";
 
     /// Only what the machine can do, and only a question for logind
@@ -258,11 +272,23 @@ mod tests {
         assert!(menu.log().contains(r#""columns":3"#));
         start("nobody", settings.clone()).expect("all rows", everything);
         let _slow = Service::own("org.example.LoginSlow", "/org/freedesktop/login1", XML, |_, _| { thread::sleep(Duration::from_secs(3)); Some(("na",).to_variant()) });
-        let (mut menu, before) = (start("slow", settings), Instant::now());
-        assert_eq!(ids(menu.expect("the first rows", |m| matches!(m, ToShell::Set(_)))), "shutdown reboot suspend lockscreen other exit");
+        let (mut menu, before) = (start("slow", settings.clone()), Instant::now());
+        assert_eq!(ids(menu.expect("the first rows", |m| matches!(m, ToShell::Set(_)))), "shutdown reboot suspend [hibernate] lockscreen [bios] other exit");
         assert!(before.elapsed() < Duration::from_secs(2), "{:?}", before.elapsed());
         assert_eq!(ids(menu.expect("all rows", |m| matches!(m, ToShell::Set(_)))), ALL);
         assert!(before.elapsed() < Duration::from_secs(2), "{:?}", before.elapsed());
+        assert_eq!(menu.log().matches(r#""columns":"#).count(), 1, "a page that is sent again takes back a question");
+        // After the first rows: what the machine can do comes to life, the rest stays where it is
+        let _late = Service::own("org.example.LoginLate", "/org/freedesktop/login1", XML, |method, _| { thread::sleep(Duration::from_millis(100)); Some((if method == "CanHibernate" { "yes" } else { "no" },).to_variant()) });
+        let mut menu = start("late", settings);
+        assert_eq!(ids(menu.expect("the first rows", |m| matches!(m, ToShell::Set(_)))), "shutdown reboot suspend [hibernate] lockscreen [bios] other exit");
+        const LAST: &str = "shutdown reboot suspend hibernate lockscreen [bios] other exit";
+        menu.expect("Hibernate", |m| matches!(m, ToShell::Set(_)) && ids(m.clone()) == LAST);
+        thread::sleep(PATIENCE);
+        menu.pick("main", "suspend", "run");
+        menu.expect("the end", |m| matches!(m, ToShell::Close(_)));
+        assert_eq!(menu.log().matches(r#""columns":"#).count(), 1);
+        assert_eq!(ids(menu.log().lines().filter(|l| l.starts_with(r#"{"set":"#)).last().map(|l| serde_json::from_str(l).expect("rows")).expect("rows")), LAST);
         assert_eq!(calls(&file), "");
     }
 

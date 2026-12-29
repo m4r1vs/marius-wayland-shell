@@ -20,6 +20,8 @@ part() {
     [ -z "${mock:-}" ] || "$S" kill "$box" "$mock"; mock=
     [ -z "${1:-}" ] || { mock=$("$S" spawn "$box" -e DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/sbx/bus -- "$PY" -m dbusmock --system -t "$W/test/fixtures/power/logind.py" -p "$1" 2>/dev/null); sleep 0.8; }
   }
+  # Keys in the first moment, one process for all of them: soon SECONDS KEY…
+  soon() { [ -z "$(state menu)" ] || combo esc; in_box 'rm -f '"$calls"'; "$1" menu power; sleep '"$1"'; for k in '"${*:2}"'; do "$PY" -I '"$W"'/sandbox/inputd.py combo $k; done'; sleep 0.6; }
   local entries='.power.wrap = [$fake, "wrap"] | .power.entries = [
     {id: "windows", title: "Windows", icon: "windows", keywords: "reboot into Windows", confirm: "Reboot into Windows?", wrap: true, run: [$fake, "other", "one argument"]},
     {id: "exit", title: "Restart hyprland", icon: "hyprland", confirm: "Restart hyprland?", run: [$fake, "exit"]}]'
@@ -58,7 +60,16 @@ part() {
   logind '{"none": 0}'
   opens 0.15; shot power-early; sleep 0.4; shot power-late; key hib; combo enter; ok "power: both if logind does not answer" "$(ran)" hibernate
   # A question that is asked in the first moment stays
-  opens 0.12; "$S" combo "$box" enter >/dev/null; sleep 0.5; combo enter; ok "power: Enter works before logind has answered" "$(ran)" shutdown
+  soon 0.05 enter; ok "power: Enter works before logind has answered" "$(ran)" ""; combo enter; ok "power: and its question stays" "$(ran)" shutdown
+  settings "$entries"; soon 0.05 enter; combo enter; ok "power: also with more tiles" "$(ran)" "wrap fake shutdown"
+  # Every key reaches the tile that it always reaches
+  settings; soon 0 down enter; ok "power: Enter does nothing on a tile without an answer yet" "$(ran)$(state menu)" power
+  soon 0.05 down; combo enter; ok "power: Hibernate has its place before the answer" "$(ran)" hibernate
+  soon 0.05 right right right right; combo enter; ok "power: and Lock screen too" "$(ran)" lock
+  logind '{"CanHibernate": "yes", "CanRebootToFirmwareSetup": "no", "seconds": 0.1}'
+  soon 0.02 down; combo enter; ok "power: the same with a slow answer" "$(ran)" hibernate
+  soon 0.02 right right right right; shot power-cannot; combo enter; ok "power: and next to it" "$(ran)" lock
+  opens; key bios; combo enter; combo enter; ok "power: what the machine cannot do stays off" "$(ran)" ""
   logind
 
   # What goes wrong when the window is gone
@@ -66,6 +77,8 @@ part() {
   notes() { sleep 0.4; in_box 'grep -o " Notify .*" /tmp/sbx/notes 2>/dev/null; rm -f /tmp/sbx/note-seen' | cut -c1-200; }
   settings '.power.suspend = ["env", "FAIL=Access denied", $fake, "suspend"]'
   opens; key susp; combo enter; ok "power: a failure is told, with what the program said" "$(notes | grep -c 'dialog-error" "Could not suspend" "Access denied"')" 1; ok "power: (it ran once)" "$(ran)" suspend
+  settings '.power.entries = [{id: "shutdown", title: "Ausschalten", run: [$fake, "own"]}]'
+  opens; combo enter; shot power-replaced; ok "power: another entry for Shut down asks as well" "$(ran)" ""; combo enter; ok "power: and is what runs" "$(ran)" own
   settings "$entries"' | .power.wrap = ["env", "FAIL=No way", $fake, "wrap"]'
   opens; key windows; combo enter; combo enter; ok "power: in the words of its question" "$(notes | grep -c '"Could not reboot into Windows" "No way"')" 1
   settings; opens; combo enter; combo enter; ok "power: nothing is told if all is well" "$(notes | wc -l)" 2
