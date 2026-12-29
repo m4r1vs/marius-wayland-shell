@@ -12,6 +12,7 @@ const SEARCH_HINT: i32 = 104;
 const PAD: f64 = 12.0;
 const GAP: f64 = 4.0;
 const ROW: f64 = 72.0;
+/// For rows with several lines of text
 const WIDE: i32 = 860;
 /// With pictures
 const WIDEST: i32 = 1106;
@@ -1155,7 +1156,7 @@ impl Model {
     fn wide(&self) -> (i32, f64) {
         let most = self.monitor.0 - 2 * EDGE;
         if self.grid() { return (836, 796.0) }
-        let w = if self.view.width == Width::Wide { WIDEST } else if self.view.lines > 1 { WIDE } else { 760 }.min(most);
+        let w = if self.view.width == Width::Wide { WIDEST } else if self.view.lines > 1 && self.view.layout != Layout::Tiles { WIDE } else { 760 }.min(most);
         (w, w as f64 - 2.0 * PAD)
     }
     fn row(&self) -> f64 { if self.grid() { CELL } else if self.pictures { self.picture().1 as f64 + CAPTION } else { ROW } }

@@ -139,11 +139,11 @@ plugins() {
   page notes; shot notes; combo enter; shot note; sleep 2.6; shot note-over; ok "note: is there" "$(same notes note)" 1; ok "note: the menu becomes higher" "$(($(height note) > $(height notes)))" 1; ok "note: but the field stays where it is" "$(begins note)" "$(begins notes)"; ok "note: and goes by itself" "$(same notes note-over)" 0
   combo enter; key x; key -k BackSpace; shot note-key; ok "note: or with the next key" "$(same notes note-key)" 0
   page notes; combo down; combo down; shot notes-third; page notes; combo down; combo enter; shot error; combo down; combo enter; shot error-over; ok "error: is there" "$(same notes error)" 1; ok "error: the next try takes it away" "$(same notes-third error-over)" 0
-  # However long a text is, the window has its width. The shadows are cut off, as they are wider below a higher menu
-  width() { magick "$SHOTS/$1.png" -shave 60x60 +repage -fuzz 12% -trim -format '%w' info:; }
+  # However long a text is, the window has its width, which is that of the field
+  width() { magick "$SHOTS/$1.png" -crop 2760x60+60+385 +repage -fuzz 5% -trim -format '%w' info:; }
   page middle; shot width; page longest; shot longest; ok "long texts do not widen the window" "$(width longest)" "$(width width)"; combo alt+m; shot longest-asks; ok "nor does a long question" "$(width longest-asks)" "$(width width)"; combo right; combo enter; shot longest-error; ok "nor a long error" "$(width longest-error)" "$(width width)"
   page folders; shot folders; combo down; combo down; combo down; combo down 0.5; shot folders-scrolled; combo enter; ok "tiles with two lines: four rows down" "$(picked)" "f17 open"
-  page tiles; shot tiles-one; page "tiles two"; shot tiles-two; ok "tiles with two lines: as high as those with one" "$(height tiles-two)" "$(height tiles-one)"
+  page tiles; shot tiles-one; page "tiles two"; shot tiles-two; ok "tiles with two lines: as high as those with one" "$(height tiles-two)" "$(height tiles-one)"; ok "and as wide" "$(width tiles-two)" "$(width tiles-one)"
   page asks; shot asks; combo enter; sleep 0.3; shot asks-busy; for i in asks asks-busy; do magick "$SHOTS/$i.png" -crop 600x120+1045+350 +repage "$SHOTS/$i-text.png"; done; ok "busy: the text beside a picture stays where it is" "$(same asks-text asks-busy-text)" 0
   page late 0.3; key hello; sleep 0.9; ok "input query: what was typed before is told" "$(told query)" "ask hello"
   page secret 0.3; key half; sleep 1.3; combo enter; ok "secret: half of one does not come back with its page" "$(told submit)" "password "
