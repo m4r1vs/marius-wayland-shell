@@ -84,7 +84,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `lines` | how many lines a title may have. Rows are then as high as their text. Tiles stay as high as they are and have room for two |
 | `width` | `normal` or `wide`, for pictures or several columns with long titles. A text never changes the width of the window: `status`, `hint`, `error` and the like wrap or are cut |
 | `accent` | `primary`, `secondary`, `tertiary`, or `off` for something that is turned off |
-| `input` | `filter`: the shell searches, and the back end only gets the text with a `pick`. `query`: the back end searches and gets each change of the text. `text`, `secret`: to submit. `none`: nothing can be typed, Backspace always goes back |
+| `input` | `filter`: the shell searches, and the back end only gets the text with a `pick`. `query`: the back end searches and gets each change of the text, also what was typed before if the page with this `id` had another `input` until now. `text`, `secret`: to submit. `none`: nothing can be typed, Backspace always goes back |
 | `search` | what the shell searches: `all`, or `title` for only titles and `keywords`, see below |
 | `sort` | `match` or `none`, while searching |
 | `query` | puts this text into the field, `""` empties it. Without it the text stays |
@@ -157,7 +157,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 
 **States.** `active`, `urgent` and `disabled`; `busy` has a spinner and ignores Enter; `quiet` stands back behind the others; `pinned` has a pin after its title.
 
-**Errors and notes.** An `error` stays until the user tries something again (`pick`, `submit`), another page, a `note`, or an empty one. A `note` is a success. It goes away after 2.5 s or with the next key.
+**Errors and notes.** An `error` stays until the user tries something again (`pick`, `submit`), another page, a `note`, or an empty one. A `note` is a success. It goes away after 2.5 s or with the next key. Of both, 12 lines or 1200 characters are shown at most.
 
 ```json
 {"note":{"text":"Pinned"}}
