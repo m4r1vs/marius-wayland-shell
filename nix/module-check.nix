@@ -35,6 +35,20 @@
           enable = true;
           font = ''"Inter", sans-serif'';
           menus.lights.run = ["/bin/menu-lights" "--all"];
+          power = {
+            wrap = ["/bin/first"];
+            entries = [
+              {
+                id = "other";
+                title = "Other System";
+                icon = "computer";
+                confirm = "Reboot?";
+                wrap = true;
+                run = ["/bin/other" "now"];
+              }
+            ];
+          };
+          ssh.plainHosts = ["example"];
         };
       }
       assistant
@@ -59,6 +73,11 @@ in
     files=${home.activationPackage}/home-files/.config
     jq -e '. == {ask: {run: ["/bin/menu-ask"], env: ["ASK_*"], view: {id: "main", placeholder: "Ask…"}},
       lights: {run: ["/bin/menu-lights", "--all"], env: []}}' $files/wayland-shell/menus.json
+    jq -e '. == {
+      power: {lock: ["loginctl", "lock-session"], suspend: ["systemctl", "suspend"], hibernate: ["systemctl", "hibernate"],
+        shutdown: ["systemctl", "poweroff"], reboot: ["systemctl", "reboot"], firmware: ["systemctl", "reboot", "--firmware-setup"], wrap: ["/bin/first"],
+        entries: [{id: "other", title: "Other System", icon: "computer", keywords: "", confirm: "Reboot?", danger: false, keepsSession: false, wrap: true, run: ["/bin/other", "now"]}]},
+      ssh: {terminal: ["xdg-terminal-exec"], remote: null, plainHosts: ["example"], configFile: null}}' $files/wayland-shell/settings.json
     [ ! -e ${without.activationPackage}/home-files/.config/wayland-shell ]
     unit=$files/systemd/user/wayland-shell.service
     grep -F 'Environment="WAYLAND_SHELL_FONT=\"Inter\", sans-serif"' $unit

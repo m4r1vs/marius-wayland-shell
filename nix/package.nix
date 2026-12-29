@@ -12,6 +12,7 @@
   cldr-annotations,
   cliphist,
   wl-clipboard,
+  dbus,
 }: let
   emoji = runCommand "wayland-shell-emoji.tsv" {nativeBuildInputs = [python3];} ''
     cldr=${cldr-annotations}/share/unicode/cldr/common
@@ -23,16 +24,30 @@ in
     version = "0.1.0";
     src = lib.fileset.toSource {
       root = ../.;
-      fileset = lib.fileset.unions [../protocol ../cli ../daemon ../demo ../Cargo.toml ../Cargo.lock ../docs/PROTOCOL.md];
+      fileset = lib.fileset.unions [../protocol ../cli ../daemon ../demo ../Cargo.toml ../Cargo.lock ../docs/PROTOCOL.md ../test/fake-bin (lib.fileset.maybeMissing ../test/fixtures)];
     };
     cargoLock.lockFile = ../Cargo.lock;
     nativeBuildInputs = [pkg-config wrapGAppsHook4];
     buildInputs = [gtk4 gtk4-layer-shell librsvg];
     env.WAYLAND_SHELL_EMOJI = emoji;
     cargoTestFlags = ["--features" "wayland-shell-protocol/strict"];
+    nativeCheckInputs = [dbus];
+    # Tests of the menus only run where they cannot reach anything real, which is here, see test/isolated.sh. The buses
+    # know no services that they could start
+    preCheck = ''
+      export ISOLATED=1 HOME=$TMPDIR/home XDG_RUNTIME_DIR=$TMPDIR/run
+      mkdir -p -m 700 $HOME $XDG_RUNTIME_DIR
+      patchShebangs test/fake-bin
+      export PATH=$PWD/test/fake-bin:$PATH
+      sed -n '/^<!DOCTYPE/,/<.busconfig>$/p' ${../test/isolated.sh} >$TMPDIR/bus.conf
+      dbus-daemon --config-file=$TMPDIR/bus.conf --fork --print-address=3 --print-pid=4 3>$TMPDIR/address 4>$TMPDIR/pid
+      export DBUS_SESSION_BUS_ADDRESS=$(<$TMPDIR/address)
+      export DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
+    '';
+    postCheck = "kill $(<$TMPDIR/pid)";
     # The client must stay a plain binary: a wrapper is a bash that starts first, for each key press
     dontWrapGApps = true;
-    postInstall = "rm $out/bin/menu-bluetooth-demo";
+    postInstall = "rm $out/bin/menu-*-demo";
     preFixup = ''
       wrapGApp $out/bin/wayland-shell-daemon --suffix PATH : ${lib.makeBinPath [cliphist wl-clipboard]}
     '';

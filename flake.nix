@@ -30,7 +30,21 @@
       default = pkgs.mkShell {
         inputsFrom = [self.packages.${pkgs.stdenv.hostPlatform.system}.default];
         # The programs that test/ needs
-        packages = with pkgs; [clippy rustfmt cliphist wl-clipboard wtype imagemagick foot netcat jq python3];
+        packages = with pkgs; [
+          clippy
+          rustfmt
+          cliphist
+          wl-clipboard
+          wtype
+          imagemagick
+          foot
+          netcat
+          jq
+          # Bluetooth, networks and logind that are made up
+          (python3.withPackages (p: [p.python-dbusmock p.dbus-python p.pygobject3]))
+          dbus
+          bubblewrap
+        ];
         WAYLAND_SHELL_EMOJI = self.packages.${pkgs.stdenv.hostPlatform.system}.default.emoji;
       };
     });

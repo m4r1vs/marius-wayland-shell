@@ -40,6 +40,15 @@ programs.wayland-shell.menus.lights.run = ["${menu-lights}"];
 }
 ```
 
-`wayland-shell menu ask` opens it. `view` is what the window shows before the program has answered, and `env` lists the variables that it gets from whoever opens the menu. Everything else is the environment of the service, which has less in it than a terminal.
+`wayland-shell menu ask` opens it. `view` is what the window shows before the program has answered, and `env` lists the variables that it gets from whoever opens the menu. Everything else is the environment of the service, which has less in it than a terminal: do not count on `PATH`, `XDG_CONFIG_HOME` or a locale, give the program what it needs as arguments.
 
-A plugin with the name of a built in menu replaces it.
+A plugin with the name of a built in menu replaces it. Those are `search`, `clipboard`, `emoji`, `power`, `ssh`, `bluetooth` and `wifi`.
+
+## Leave the menu and come back
+
+A menu that needs another window for a moment, like a file manager to choose a file, sends `close` and keeps running, as it is only told that its window is gone. When it is done, it opens itself again with what it has to remember:
+
+1. Write the state to `$XDG_RUNTIME_DIR/<name>/<random>.json` with mode 0600.
+2. Run `wayland-shell menu NAME resume FILE`. That is a second process of the same program, and the first one can end.
+3. The second one reads the file, deletes it, and shows the page.
+
