@@ -40,7 +40,7 @@ programs.wayland-shell.menus.lights.run = ["${menu-lights}"];
 }
 ```
 
-`wayland-shell menu ask` opens it. `view` is what the window shows before the program has answered, and `env` lists the variables that it gets from whoever opens the menu. Everything else is the environment of the service, which has less in it than a terminal: do not count on `PATH`, `XDG_CONFIG_HOME` or a locale, give the program what it needs as arguments.
+`wayland-shell menu ask` opens it. `view` is what the window shows before the program has answered. Give it the `id` and `input` of the first page of the program: then what is typed in that time stays, while another `id` begins with an empty field. `env` lists the variables that it gets from whoever opens the menu. Everything else is the environment of the service, which has less in it than a terminal: do not count on `PATH`, `XDG_CONFIG_HOME` or a locale, give the program what it needs as arguments.
 
 A plugin with the name of a built in menu replaces it. Those are `search`, `clipboard`, `emoji`, `power`, `ssh`, `bluetooth` and `wifi`.
 

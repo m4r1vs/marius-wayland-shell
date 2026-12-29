@@ -46,7 +46,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 
 ## Menus
 
-`search`, `clipboard` and `emoji` are built in. Others are programs in `~/.config/wayland-shell/menus.json`, which is read at each opening and written by the Home Manager module, see PLUGINS.md:
+`search`, `clipboard`, `emoji`, `power`, `ssh`, `bluetooth` and `wifi` are built in. Others are programs in `~/.config/wayland-shell/menus.json`, which is read at each opening and written by the Home Manager module, see PLUGINS.md:
 
 ```text
 {"ask": {"run": ["/nix/store/…/menu-ask"], "env": ["HEY_COMPUTER_*"], "view": {"id": "main", "placeholder": "Ask Computer…"}}}
@@ -81,22 +81,23 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | Field | |
 |---|---|
 | `layout` | `list`, `grid`, `tiles`, `text`, `prompt`; `columns` for the first three. A `grid` only shows the `icon` of its rows, such as an emoji, and has 10 columns if nothing else is said. `text` shows no rows, `text` is for a page to read |
-| `lines` | how many lines a title may have. Rows are then as high as their text |
-| `width` | `normal` or `wide`, for pictures |
+| `lines` | how many lines a title may have. Rows are then as high as their text. Tiles stay as high as they are and have room for two |
+| `width` | `normal` or `wide`, for pictures or several columns with long titles. A text never changes the width of the window: `status`, `hint`, `error` and the like wrap or are cut |
 | `accent` | `primary`, `secondary`, `tertiary`, or `off` for something that is turned off |
 | `input` | `filter`: the shell searches, and the back end only gets the text with a `pick`. `query`: the back end searches and gets each change of the text. `text`, `secret`: to submit. `none`: nothing can be typed, Backspace always goes back |
-| `search` | what the shell searches: `all`, or `title` for only titles and `keywords` |
+| `search` | what the shell searches: `all`, or `title` for only titles and `keywords`, see below |
 | `sort` | `match` or `none`, while searching |
 | `query` | puts this text into the field, `""` empties it. Without it the text stays |
 | `hint` | a quiet second line in the field |
 | `other` | an action for text that is no row, see below |
 | `parent` | Backspace in an empty field sends `back` |
 | `multi` | Tab marks rows |
+| `empty` | shown if the page has no rows at all. Nothing is shown if there are some and none of them matches |
 | `select` | the row to select. If it is not there yet, as soon as it comes, unless the user has moved meanwhile |
 | `busy`, `actions` | progress, actions for all rows without their own |
 | `status` | something worth knowing on the right of the search field, such as `2 connected`. Nothing if it is not set |
 | `body` | a block to read above the rows, see below |
-| `title`, `text`, `placeholder`, `empty`, `icon` | content. `icon` is in the field, a `path` in its full height |
+| `title`, `text`, `placeholder`, `icon` | content. `icon` is in the field, a `path` in its full height |
 
 A page that is left loses its rows. After `back`, send its view and rows again.
 
@@ -104,9 +105,11 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 
 `weight` says how much a row is used, from 0 (or not set) to 1. While searching with `sort` `match`, it decides between rows that match at the start of a word, and a row with a high one can come before a better match without one, but never before a row whose whole title was typed. Without a text, rows stay in the order in which they were sent.
 
-**The first action is Enter.** Others have a key, and the shell shows those of the selected row at the bottom with their keys. `confirm` asks on the first press and runs on the second, `danger` puts both in the color of errors. The question goes away when another row is selected, also if that happens because its row is gone.
+**Left and Right** move the cursor in the text. At its ends they move the selection, if there are several columns, and also after another key has moved that.
 
-**What is searched** is the title, subtitle, hint and `keywords` of a row. If hints are values or states, typing `on` or `45` would find the wrong row. `search` `title` leaves them out:
+**The first action is Enter.** Others have a key, and the shell shows those of the selected row at the bottom with their keys. `confirm` asks on the first press or click and runs on the second, `danger` puts both in the color of errors. The question goes away when another row is selected, also if that happens because its row is gone. Holding a key counts as one press, so it never answers itself.
+
+**What is searched** is the title, subtitle, hint and `keywords` of a row. If hints are values or states, typing `on` or `45` would find the wrong row. `search` `title` leaves them out. Each word then also has to be there as it was typed, while `all` with `sort` `match` takes letters that are only somewhere in a title (`ffx`) as well, after all others:
 
 ```json
 {"view":{"id":"main","placeholder":"Night Light…","search":"title"}}
@@ -119,7 +122,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"view":{"id":"main","input":"query","placeholder":"Ask a Question…","hint":"Wolfram|Alpha first, then Computer · start with . to ask Computer directly"}}
 ```
 
-**A `body`** has a `caption` above, the `text`, a `detail` below, and an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`). The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. A text that is too long scrolls. It cannot be selected, and as everything it is plain text:
+**A `body`** has a `caption` above, the `text`, a `detail` below, and an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`). The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. A text that is too long scrolls, and of more than 1000 lines or 20 000 characters only the first are drawn. It cannot be selected, and as everything it is plain text:
 
 ```json
 {"view":{"id":"q3","parent":"main","input":"query","body":{"caption":"distance to the moon","text":"384 400 km","detail":"Wolfram|Alpha"}}}
@@ -134,7 +137,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"view":{"id":"room:1","search":"title","other":{"id":"level","label":"Set brightness","when":"number"}}}
 ```
 
-**All rows at once.** `rows` adds at the end. `set` makes these the rows of the page, in this order and in one frame. The selection stays on its row, or next to where it was if that is gone.
+**All rows at once.** `rows` adds at the end. `set` makes these the rows of the page, in this order and in one frame. The selection stays on its row, or next to where it was if that is gone. Typed text that was only selected because nothing else matched makes way for a row that does.
 
 ```json
 {"set":[{"id":"aa","title":"Headphones","hint":"Connected","state":["active"],"section":"Paired"},{"id":"bb","title":"Keyboard","section":"Paired"}]}
