@@ -288,7 +288,7 @@ mod tests {
         menu.pick("main", "suspend", "run");
         menu.expect("the end", |m| matches!(m, ToShell::Close(_)));
         assert_eq!(menu.log().matches(r#""columns":"#).count(), 1);
-        assert_eq!(ids(menu.log().lines().filter(|l| l.starts_with(r#"{"set":"#)).next_back().map(|l| serde_json::from_str(l).expect("rows")).expect("rows")), LAST);
+        assert_eq!(ids(menu.log().lines().rfind(|l| l.starts_with(r#"{"set":"#)).map(|l| serde_json::from_str(l).expect("rows")).expect("rows")), LAST);
         assert_eq!(calls(&file), "");
     }
 
