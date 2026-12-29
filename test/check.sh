@@ -43,6 +43,7 @@ shell() {
   in_box '$1 dnd game on; $1 dnd meeting on; $1 dnd game off'; ok "do not disturb while anyone wants it" "$(state dnd)" true; in_box '$1 dnd meeting off'; ok "and then not" "$(state dnd)" false
   ok "an unknown request gets an answer" "$(in_box 'echo "{\"later\":{}}" | timeout 2 nc -U $XDG_RUNTIME_DIR/wayland-shell.sock' | jq -r .error.text | cut -c1-28)" "the shell does not know this"
   ok "no menu if the lock state is unknown" "$(in_box 'export WAYLAND_SHELL_SOCKET=/tmp/second.sock; HYPRLAND_INSTANCE_SIGNATURE=none "$1" daemon >/dev/null 2>&1 & p=$!; sleep 0.9; WAYLAND_SHELL_SOCKET=/tmp/second.sock "$1" menu search 2>&1; kill $p')" "wayland-shell: Hyprland does not say whether the session is locked"
+  ok "clipboard without a history says so" "$(in_box 'export WAYLAND_SHELL_SOCKET=/tmp/third.sock; CLIPHIST_DB_PATH=/tmp/none.db "$1" daemon >/dev/null 2>&1 & p=$!; sleep 0.9; export WAYLAND_SHELL_SOCKET=/tmp/third.sock; "$1" menu clipboard; sleep 0.5; "$1" get; kill $p' | jq -r .states.menu)" clipboard
   in_box '(timeout 0.8 $1 watch >/tmp/sbx/watch) & sleep 0.2; $1 dnd a on; sleep 0.1; $1 dnd a off; wait'; ok "watch reports each change" "$(in_box 'jq -c .states.dnd /tmp/sbx/watch' | paste -sd,)" "false,true,false"
 }
 grid() {

@@ -135,7 +135,12 @@ fn clipboard(window: &Backend) {
     let fail = |text: &str| { window.send(ToShell::Error(Failure { text: text.into() })); };
     let dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("wayland-shell/clipboard");
     let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
-    let Ok(list) = cliphist(&["list"]) else { return fail("The clipboard history cannot be read") };
+    let Ok(list) = cliphist(&["list"]) else {
+        // It also fails before anything was stored. The window stays open with this until it is closed
+        fail("There is no clipboard history yet");
+        while window.next().is_some() {}
+        return
+    };
     let list = String::from_utf8_lossy(&list);
     // Browsers also store the HTML of what was copied
     let lines: Vec<&str> = list.lines().filter(|line| !line.contains("\t<meta http-equiv=")).collect();
