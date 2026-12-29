@@ -84,7 +84,8 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `parent` | Backspace in an empty field sends `back` |
 | `multi` | Tab marks rows |
 | `select`, `busy`, `actions` | row to select, progress, actions for all rows without their own |
-| `title`, `text`, `placeholder`, `status`, `empty`, `icon` | content |
+| `status` | something worth knowing on the right of the search field, such as `2 connected`. Nothing if it is not set |
+| `title`, `text`, `placeholder`, `empty`, `icon` | content |
 
 **A row** has `id` (required), `title`, `subtitle`, `hint`, `keywords` (searched, not shown), `icon`, `image`, `state` (`active`, `urgent`, `disabled`), `section` and `actions`. All text is plain. A row with a known `id` replaces it. An `icon` is a `name` from our own table (a glyph here, an SF Symbol on macOS), an `app` icon, a `path`, a `text` such as an emoji, or a `color`.
 

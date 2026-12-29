@@ -25,8 +25,7 @@ pub fn read_apps() -> Vec<Row> {
 }
 
 fn search(window: &Backend) {
-    let web = Action::new("web", "Search the Web");
-    window.send(ToShell::View(Box::new(View { id: "search".into(), placeholder: Some("Launch a Program…".into()), other: Some(web), ..Default::default() })));
+    window.send(ToShell::View(Box::new(View { id: "search".into(), placeholder: Some("Launch a Program…".into()), ..Default::default() })));
     let old = APPS.lock().expect("apps").clone();
     window.send(ToShell::Rows(old.clone()));
     let new = read_apps();
@@ -35,10 +34,7 @@ fn search(window: &Backend) {
     while let Some(event) = window.next() {
         let FromShell::Pick(pick) = event else { continue };
         window.send(ToShell::Close(Empty {}));
-        if pick.action == "web" {
-            let query = glib::Uri::escape_string(&pick.query, None::<&str>, false);
-            let _ = gio::AppInfo::launch_default_for_uri(&format!("https://google.com/search?q={query}"), Some(&context()));
-        } else if let Some(app) = gio_unix::DesktopAppInfo::new(&pick.id) && let Err(error) = launch(&app) {
+        if let Some(app) = gio_unix::DesktopAppInfo::new(&pick.id) && let Err(error) = launch(&app) {
             eprintln!("could not start {}: {error}", pick.id);
         }
     }

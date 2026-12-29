@@ -509,8 +509,8 @@ impl Picker {
         if m.grid() { self.panel.add_css_class("grid") } else { self.panel.remove_css_class("grid") }
         let confirm = m.confirm.as_ref().and_then(|(_, action)| m.actions().iter().find(|a| a.id == *action)?.confirm.clone());
         if confirm.is_some() { self.status.add_css_class("confirm") } else { self.status.remove_css_class("confirm") }
-        let counts = v.input == Input::Filter && !matches!(v.layout, Layout::Prompt | Layout::Text | Layout::Tiles);
-        self.status.set_text(&confirm.or(v.status.clone()).unwrap_or_else(|| if counts && !m.items.is_empty() { m.shown.len().to_string() } else { String::new() }));
+        // Only what the menu itself finds worth saying. Not how many rows there are
+        self.status.set_text(&confirm.or(v.status.clone()).unwrap_or_default());
         let other = v.other.as_ref().filter(|_| m.shown.is_empty() && !self.text.text().is_empty()).map(|a| a.label.as_str());
         let empty = v.empty.as_deref().filter(|_| m.items.is_empty() && !v.busy);
         let note = m.error.as_deref().or(v.text.as_deref()).or(other).or(empty);
