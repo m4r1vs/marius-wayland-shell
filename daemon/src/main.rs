@@ -1,5 +1,7 @@
 //! The shell. One process that draws everything; for now the menus.
 mod blob;
+mod body;
+mod canvas;
 mod cell;
 mod history;
 mod menus;
@@ -61,7 +63,7 @@ fn main() -> glib::ExitCode {
             let _keep = theme;
             while let Ok(event) = events.recv().await {
                 match event {
-                    server::Event::Open { session, name, view, to, at } => picker.open(session, name, view, to, at),
+                    server::Event::Open { session, name, given, view, to, at } => picker.open(session, name, given, view, to, at),
                     server::Event::Message(session, message) => picker.message(session, message),
                     server::Event::Warm(rows) => picker.warm(rows),
                     server::Event::End(session, error) => picker.ended(session, error),

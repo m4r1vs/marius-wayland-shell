@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, env, io::{self, BufRead, Write}, os::unix::net::UnixStream, path::PathBuf};
 
 pub const VERSION: u32 = 1;
+/// What this version of the shell can show, for `opened`
+pub const FEATURES: [&str; 18] = ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note"];
 /// A longer line ends the connection
 pub const MAX_LINE: usize = 1 << 20;
 
@@ -14,7 +16,8 @@ macro_rules! message { ($($(#[$meta:meta])* $name:ident { $($(#[$field:meta])* $
     #[cfg_attr(feature = "strict", serde(deny_unknown_fields))]
     pub struct $name { $($(#[$field])* #[serde(skip_serializing_if = "is_default")] pub $key: $type),* }
 )* } }
-macro_rules! word { ($($name:ident { $first:ident $(, $rest:ident)* })*) => { $(
+macro_rules! word { ($($(#[$meta:meta])* $name:ident { $first:ident $(, $rest:ident)* })*) => { $(
+    $(#[$meta])*
     #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
     #[serde(rename_all = "lowercase")]
     pub enum $name { #[default] $first $(, $rest)* }
@@ -35,26 +38,38 @@ word! {
     Input { Filter, Query, Text, Secret, None }
     Sort { Match, None }
     Accent { Primary, Secondary, Tertiary, Off }
-    State { Other, Active, Urgent, Disabled }
+    /// Of a row, several at once: a connected device can also be busy
+    State { Other, Active, Urgent, Disabled, Busy, Quiet, Pinned }
+    Search { All, Title }
+    Width { Normal, Wide }
+    /// When the typed text can be picked: if no row matches, always, or first of all if it is a number
+    When { Nomatch, Always, Number }
+    Size { Auto, Small, Large }
     Reason { Error, Picked, Cancelled, Replaced, Locked, Unsupported }
 }
 
 message! {
     Action { id: String, label: String, key: Option<String>, confirm: Option<String>, danger: bool }
+    /// For text that is no row
+    Other { id: String, label: String, when: When, icon: Option<Icon>, confirm: Option<String>, danger: bool }
+    /// A block to read, above the rows
+    Body { caption: Option<String>, text: Option<String>, detail: Option<String>, icon: Option<Icon>, state: State, size: Size, mono: bool }
     Icon { name: Option<String>, app: Option<String>, path: Option<PathBuf>, text: Option<String>, color: Option<String> }
     View {
-        id: String, parent: Option<String>, layout: Layout, columns: u8, lines: u8, accent: Accent,
-        input: Input, sort: Sort, multi: bool, select: Option<String>, busy: bool,
-        title: Option<String>, text: Option<String>, placeholder: Option<String>, other: Option<Action>, status: Option<String>, empty: Option<String>,
+        id: String, parent: Option<String>, layout: Layout, columns: u8, lines: u8, width: Width, accent: Accent,
+        input: Input, search: Search, sort: Sort, multi: bool, select: Option<String>, busy: bool,
+        /// Replaces what is typed, `""` too. Without it the text stays
+        query: Option<String>,
+        title: Option<String>, text: Option<String>, body: Option<Body>, placeholder: Option<String>, hint: Option<String>, other: Option<Other>, status: Option<String>, empty: Option<String>,
         icon: Option<Icon>, actions: Vec<Action>,
     }
     Row {
-        id: String, title: String, subtitle: Option<String>, hint: Option<String>, keywords: Option<String>,
+        id: String, title: String, subtitle: Option<String>, hint: Option<String>, value: Option<String>, keywords: Option<String>,
         icon: Option<Icon>, image: Option<PathBuf>, state: Vec<State>, section: Option<String>, actions: Vec<Action>, weight: f64,
     }
     /// Only what changes. An empty string or list removes something
     Update {
-        id: String, title: Option<String>, subtitle: Option<String>, hint: Option<String>,
+        id: String, title: Option<String>, subtitle: Option<String>, hint: Option<String>, value: Option<String>,
         icon: Option<Icon>, image: Option<PathBuf>, state: Option<Vec<State>>, actions: Option<Vec<Action>>,
     }
     Menu { v: u32, name: String, args: Vec<String>, env: BTreeMap<String, String>, cwd: Option<PathBuf>, pid: Option<u32> }
@@ -62,6 +77,7 @@ message! {
     Opened { v: u32, features: Vec<String> }
     Closed { reason: Reason }
     Failure { text: String }
+    Note { text: String }
     Empty {}
     Pick { view: String, id: String, ids: Vec<String>, action: String, query: String }
     Text { view: String, text: String }
@@ -74,12 +90,14 @@ message! {
 /// The first line of a connection. After `open`, the client is the back end of its own window
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
+// There is one of them for each connection, and never a list
+#[allow(clippy::large_enum_variant)]
 pub enum Request { Menu(Menu), Open(Open), Get(Empty), Watch(Empty), Refresh(Refresh), Dnd(Dnd), Lock(Empty), Stats(Empty) }
 
 /// From a back end
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum ToShell { View(Box<View>), Row(Row), Rows(Vec<Row>), Update(Update), Remove(Vec<String>), Clear(Empty), Done(Empty), Error(Failure), Close(Empty) }
+pub enum ToShell { View(Box<View>), Row(Row), Rows(Vec<Row>), Set(Vec<Row>), Update(Update), Remove(Vec<String>), Clear(Empty), Done(Empty), Error(Failure), Note(Note), Close(Empty) }
 
 /// To a back end or a client
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -92,6 +110,9 @@ impl Icon {
 impl Action {
     pub fn new(id: &str, label: &str) -> Self { Self { id: id.into(), label: label.into(), ..Default::default() } }
 }
+impl Other {
+    pub fn new(id: &str, label: &str, when: When) -> Self { Self { id: id.into(), label: label.into(), when, ..Default::default() } }
+}
 impl Row {
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self { Self { id: id.into(), title: title.into(), ..Default::default() } }
     pub fn apply(&mut self, new: Update) {
@@ -99,6 +120,7 @@ impl Row {
         if let Some(title) = new.title { self.title = title }
         text(&mut self.subtitle, new.subtitle);
         text(&mut self.hint, new.hint);
+        text(&mut self.value, new.value);
         if new.icon.is_some() { self.icon = new.icon }
         if new.image.is_some() { self.image = new.image }
         if let Some(state) = new.state { self.state = state }

@@ -1,8 +1,8 @@
 //! The widgets of one row. They are used again for other rows.
 use crate::{blob::{Blob, Shape}, spring::*, stage::Rect};
-use gtk4::{gdk, gdk_pixbuf, gio, glib, graphene, prelude::*};
+use gtk4::{Widget, gdk, gdk_pixbuf, gio, glib, graphene, prelude::*};
 use protocol::{Icon, Row, State};
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::LazyLock};
+use std::{cell::{OnceCell, RefCell}, collections::HashMap, path::PathBuf, sync::LazyLock};
 
 pub fn glyph(name: &str) -> &'static str {
     static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("icons.json")).expect("icons"));
@@ -10,7 +10,24 @@ pub fn glyph(name: &str) -> &'static str {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Kind { Row, Tile, Grid }
+pub enum Kind {
+    Row, Tile, Grid,
+    /// A tile that is a picture with its title below
+    Picture,
+    /// A tile with a large value, such as `45 %`
+    Card,
+}
+
+/// How a row is drawn, besides what is in it
+#[derive(Clone, Copy, Default)]
+pub struct Look {
+    pub lines: u8,
+    /// The hint is below the title, as there are several columns
+    pub below: bool,
+    pub marked: bool,
+    /// Of the picture of a tile
+    pub picture: (i32, i32),
+}
 
 pub struct Cell {
     pub root: gtk4::Box,
@@ -19,6 +36,8 @@ pub struct Cell {
     /// How far it still is from there
     pub off: [Spring; 2],
     pub version: u64,
+    /// It has a spinner that turns
+    pub busy: bool,
     sign: gtk4::Label,
     /// What only a row or tile has. A grid has many cells, so they are nothing but the sign
     more: Option<More>,
@@ -34,6 +53,24 @@ struct More {
     /// Always of the same size, whatever is in the file
     frame: gtk4::Overlay,
     picture: gtk4::Picture,
+    /// Of a card
+    value: Option<gtk4::Label>,
+    /// Only made for the first row that needs one
+    pin: OnceCell<gtk4::Label>,
+    spinner: OnceCell<Blob>,
+}
+
+const SPINNER: Shape = Shape { lobes: 5, size: 16.0, depth: 0.14, turn: 0.0 };
+
+/// Puts something after a label, wherever that is
+fn beside(label: &gtk4::Label, what: &impl IsA<gtk4::Widget>) {
+    let parent = label.parent().and_downcast::<gtk4::Box>().expect("a box");
+    let pair = gtk4::Box::builder().spacing(8).halign(label.halign()).build();
+    parent.insert_child_after(&pair, Some(label));
+    parent.remove(label);
+    label.set_halign(gtk4::Align::Fill);
+    pair.append(label);
+    pair.append(what);
 }
 
 fn label(class: &str, parent: &gtk4::Box) -> gtk4::Label {
@@ -44,25 +81,44 @@ fn label(class: &str, parent: &gtk4::Box) -> gtk4::Label {
 
 impl Cell {
     pub fn new(kind: Kind) -> Self {
-        let tile = kind == Kind::Tile;
-        let root = gtk4::Box::builder().css_classes([match kind { Kind::Row => "row", Kind::Tile => "tile", Kind::Grid => "cell" }]).build();
-        root.set_orientation(if tile { gtk4::Orientation::Vertical } else { gtk4::Orientation::Horizontal });
+        let (tile, small) = (kind == Kind::Tile, matches!(kind, Kind::Picture | Kind::Card));
+        let root = gtk4::Box::builder().css_classes([match kind { Kind::Row => "row", Kind::Tile => "tile", Kind::Grid => "cell", Kind::Picture => "picture", Kind::Card => "card" }]).build();
+        root.set_orientation(if tile || small { gtk4::Orientation::Vertical } else { gtk4::Orientation::Horizontal });
         let sign = gtk4::Label::builder().css_classes(["sign"]).build();
         let still = Spring::new(0.0, motion().default);
         if kind == Kind::Grid {
             sign.set_hexpand(true);
             root.append(&sign);
-            return Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, more: None };
+            return Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, busy: false, sign, more: None };
         }
         let blob = Blob::new(Self::shape(kind, false));
-        let icon = gtk4::Image::builder().pixel_size(32).build();
+        let icon = gtk4::Image::builder().pixel_size(if kind == Kind::Card { 24 } else { 32 }).build();
         let mark = gtk4::Overlay::builder().child(&blob).css_classes(["mark"]).valign(gtk4::Align::Center).halign(gtk4::Align::Center).build();
         mark.add_overlay(&icon);
         mark.add_overlay(&sign);
-        root.append(&mark);
+        blob.set_visible(!small);
+        let value = (kind == Kind::Card).then(|| {
+            // Without a fixed place for the icon, a long value would move it out
+            let top = gtk4::Box::builder().spacing(8).build();
+            let value = label("value", &top);
+            value.set_hexpand(true);
+            top.append(&mark);
+            mark.set_valign(gtk4::Align::Start);
+            root.append(&top);
+            value
+        });
+        if !small { root.append(&mark) }
         // A picture on its own takes as much height as its shape wants, not what was asked for. On top of a box it has no say
-        let frame = gtk4::Overlay::builder().css_classes(["photo"]).child(&gtk4::Box::default()).overflow(gtk4::Overflow::Hidden).valign(gtk4::Align::Center).visible(false)
-            .margin_start(AROUND).margin_end(20).width_request(WIDTH).height_request(HEIGHT).build();
+        let frame = gtk4::Overlay::builder().css_classes(["photo"]).child(&gtk4::Box::default()).overflow(gtk4::Overflow::Hidden).valign(gtk4::Align::Center).visible(false).build();
+        if kind == Kind::Picture {
+            for side in [Widget::set_margin_start, Widget::set_margin_end, Widget::set_margin_top] { side(frame.upcast_ref(), AROUND) }
+            // Until the picture is there
+            frame.add_overlay(&mark);
+        } else {
+            frame.set_margin_start(AROUND);
+            frame.set_margin_end(20);
+            frame.set_size_request(WIDTH, HEIGHT);
+        }
         let picture = gtk4::Picture::builder().content_fit(gtk4::ContentFit::Cover).build();
         frame.add_overlay(&picture);
         root.append(&frame);
@@ -70,11 +126,11 @@ impl Cell {
         root.append(&texts);
         let (title, subtitle) = (label("title", &texts), label("subtitle", &texts));
         let hint = label("hint", if tile { &texts } else { &root });
-        if tile {
+        if tile || kind == Kind::Picture {
             for l in [&title, &subtitle, &hint] { l.set_halign(gtk4::Align::Center) }
             root.set_valign(gtk4::Align::Fill);
         }
-        Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, more: Some(More { blob, icon, mark, title, subtitle, hint, frame, picture }) }
+        Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, busy: false, more: Some(More { blob, icon, mark, title, subtitle, hint, frame, picture, value, pin: OnceCell::new(), spinner: OnceCell::new() }) }
     }
 
     fn shape(kind: Kind, on: bool) -> Shape {
@@ -87,18 +143,26 @@ impl Cell {
         if let Some(more) = &self.more { more.blob.set_shape(Self::shape(self.kind, on), animate) }
     }
 
-    pub fn bind(&self, row: &Row, lines: u8, below: bool, marked: bool, images: &Images) {
+    /// Turns the spinner of a row that is busy
+    pub fn turn(&self, turn: f64) {
+        if let Some(spinner) = self.more.as_ref().and_then(|more| more.spinner.get()) { spinner.set_shape(Shape { turn, ..SPINNER }, false) }
+    }
+
+    pub fn bind(&mut self, row: &Row, look: Look, images: &Images) {
+        let Look { lines, below, marked, .. } = look;
+        let has = |state: State| row.state.contains(&state);
+        self.busy = has(State::Busy);
         let text = |label: &gtk4::Label, text: Option<&str>| { label.set_visible(text.is_some_and(|t| !t.is_empty())); label.set_text(text.unwrap_or_default()) };
-        for (class, on) in [("active", row.state.contains(&State::Active)), ("urgent", row.state.contains(&State::Urgent)), ("disabled", row.state.contains(&State::Disabled)), ("marked", marked)] {
+        for (class, on) in [("active", has(State::Active)), ("urgent", has(State::Urgent)), ("disabled", has(State::Disabled)), ("quiet", has(State::Quiet)), ("marked", marked)] {
             if on { self.root.add_css_class(class) } else { self.root.remove_css_class(class) }
         }
         let none = Icon::default();
         let icon = row.icon.as_ref().unwrap_or(&none);
         text(&self.sign, icon.name.as_deref().map(glyph).or(icon.text.as_deref()));
         let Some(more) = &self.more else { return };
-        let image = row.image.as_ref().filter(|_| self.kind == Kind::Row);
+        let image = row.image.as_ref().filter(|_| matches!(self.kind, Kind::Row | Kind::Picture));
         // No more text than fits beside the picture
-        let lines = if image.is_some() { lines.min(LINES) } else { lines };
+        let lines = if image.is_some() && self.kind == Kind::Row { lines.min(LINES) } else { lines };
         let several = lines > 1;
         more.title.set_wrap(several);
         more.title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
@@ -107,18 +171,49 @@ impl Cell {
         if several { more.title.add_css_class("long") } else { more.title.remove_css_class("long") }
         text(&more.title, Some(&row.title));
         let below = below && self.kind == Kind::Row;
-        text(&more.subtitle, if below { row.hint.as_deref().or(row.subtitle.as_deref()) } else { row.subtitle.as_deref() });
-        text(&more.hint, row.hint.as_deref().filter(|_| !below));
-        more.mark.set_visible(row.icon.is_some());
+        let (subtitle, hint) = match self.kind {
+            Kind::Picture => (None, None),
+            Kind::Card => (row.subtitle.as_deref(), None),
+            // A list has no large values
+            _ => (row.subtitle.as_deref(), row.hint.as_deref().or(row.value.as_deref())),
+        };
+        text(&more.subtitle, if below { hint.or(subtitle) } else { subtitle });
+        text(&more.hint, hint.filter(|_| !below));
+        if let Some(value) = &more.value { text(value, row.value.as_deref()) }
+        if has(State::Pinned) { more.pin.get_or_init(|| { let pin = gtk4::Label::builder().label(glyph("pin")).css_classes(["pin"]).build(); beside(&more.title, &pin); pin }); }
+        if let Some(pin) = more.pin.get() { pin.set_visible(has(State::Pinned)) }
+        if self.busy {
+            more.spinner.get_or_init(|| {
+                let spinner = Blob::new(SPINNER);
+                spinner.set_size_request(16, 16);
+                spinner.set_valign(gtk4::Align::Center);
+                spinner.add_css_class("spinner");
+                match self.kind {
+                    Kind::Tile => beside(&more.hint, &spinner),
+                    // In the place of the icon
+                    Kind::Card => more.mark.parent().and_downcast::<gtk4::Box>().expect("a box").append(&spinner),
+                    Kind::Picture => { spinner.set_halign(gtk4::Align::Center); more.frame.add_overlay(&spinner) }
+                    _ => { spinner.set_margin_start(12); self.root.append(&spinner) }
+                }
+                spinner
+            });
+        }
+        if let Some(spinner) = more.spinner.get() { spinner.set_visible(self.busy) }
+        more.mark.set_visible(row.icon.is_some() && match self.kind { Kind::Picture => image.is_none() && !self.busy, Kind::Card => !self.busy, _ => true });
         let side = if self.kind == Kind::Tile { 84 } else { 60 };
         more.blob.set_size_request(side, side);
         more.blob.set_fill(icon.color.as_deref().filter(|c| c.starts_with('#')).and_then(|c| gdk::RGBA::parse(c).ok()));
         more.icon.set_visible(icon.app.is_some() || icon.path.is_some());
         if let Some(app) = &icon.app { match gio::Icon::for_string(app) { Ok(i) => more.icon.set_from_gicon(&i), Err(_) => more.icon.set_icon_name(Some("application-x-executable")) } }
         if let Some(path) = &icon.path { more.icon.set_from_file(Some(path)) }
+        if self.kind == Kind::Picture {
+            more.frame.set_size_request(look.picture.0, look.picture.1);
+            more.frame.set_visible(true);
+            return match image { Some(path) => images.show(path, &more.picture, Some(look.picture)), None => draw(&more.picture, None) }
+        }
         if image.is_some() { self.root.add_css_class("pictured") } else { self.root.remove_css_class("pictured") }
         more.frame.set_visible(image.is_some());
-        match image { Some(path) => images.show(path, &more.picture), None => more.picture.set_paintable(gdk::Paintable::NONE) }
+        match image { Some(path) => images.show(path, &more.picture, None), None => more.picture.set_paintable(gdk::Paintable::NONE) }
     }
 }
 
@@ -146,6 +241,21 @@ enum Behind { Nothing, Plain, Light, Dark }
 struct Fitted { picture: gdk_pixbuf::Pixbuf, at: [f64; 4], behind: Behind }
 
 impl Fitted {
+    /// All of the frame, for the tiles. What is left over is cut on both sides
+    fn filled(file: PathBuf, (width, height): (i32, i32)) -> Option<Self> {
+        let (_, w, h) = gdk_pixbuf::Pixbuf::file_info(&file)?;
+        let (wide, tall) = (f64::from(width * 2), f64::from(height * 2));
+        let scale = (wide / w as f64).max(tall / h as f64).min(1.0);
+        let side = |of: i32| ((of as f64 * scale).round() as i32).max(1);
+        let picture = gdk_pixbuf::Pixbuf::from_file_at_scale(file, side(w), side(h), false).ok()?;
+        // Of the same shape as the frame, also if the picture is smaller than it
+        let (w, h) = (picture.width() as f64, picture.height() as f64);
+        let part = (w / wide).min(h / tall);
+        let (cut_w, cut_h) = ((wide * part).round().clamp(1.0, w), (tall * part).round().clamp(1.0, h));
+        let picture = picture.new_subpixbuf(((w - cut_w) / 2.0) as i32, ((h - cut_h) / 2.0) as i32, cut_w as i32, cut_h as i32).copy()?;
+        Some(Self { picture, at: [0.0, 0.0, width.into(), height.into()], behind: Behind::Nothing })
+    }
+
     fn new(file: PathBuf) -> Option<Self> {
         let (_, w, h) = gdk_pixbuf::Pixbuf::file_info(&file)?;
         let (width, height) = (f64::from(WIDTH), f64::from(HEIGHT));
@@ -181,7 +291,7 @@ impl Fitted {
         if !picture.has_alpha() { return Behind::Plain }
         let (bytes, stride, width) = (picture.read_pixel_bytes(), picture.rowstride() as usize, picture.width() as usize * 4);
         let (mut all, mut solid, mut light) = (0u64, 0u64, 0u64);
-        for p in bytes.chunks(stride).flat_map(|line| line[..width].chunks_exact(4)) {
+        for p in bytes.chunks(stride).flat_map(|line| line[..width].as_chunks::<4>().0) {
             let [r, g, b, a] = [p[0], p[1], p[2], p[3]].map(u64::from);
             all += 255;
             solid += a;
@@ -208,7 +318,7 @@ pub struct Images(std::rc::Rc<RefCell<HashMap<PathBuf, Loaded>>>);
 
 impl Images {
     pub fn clear(&self) { self.0.borrow_mut().clear() }
-    fn show(&self, path: &PathBuf, to: &gtk4::Picture) {
+    fn show(&self, path: &PathBuf, to: &gtk4::Picture, tile: Option<(i32, i32)>) {
         to.set_widget_name(&path.to_string_lossy());
         match self.0.borrow_mut().get_mut(path) {
             Some(Loaded::Ready(drawn)) => return draw(to, drawn.as_ref()),
@@ -216,12 +326,12 @@ impl Images {
             None => draw(to, None),
         }
         self.0.borrow_mut().insert(path.clone(), Loaded::Waiting(vec![to.downgrade()]));
-        let (this, path) = (self.clone(), path.clone());
+        let (this, path, frame) = (self.clone(), path.clone(), tile.unwrap_or((WIDTH, HEIGHT)));
         glib::spawn_future_local(async move {
             let file = path.clone();
             // The texture is made from plain bytes, a Pixbuf cannot leave its thread
             let data = gio::spawn_blocking(move || {
-                let Fitted { picture: p, at, behind } = Fitted::new(file)?;
+                let Fitted { picture: p, at, behind } = match tile { Some(frame) => Fitted::filled(file, frame)?, None => Fitted::new(file)? };
                 Some((p.width(), p.height(), p.has_alpha(), p.rowstride() as usize, p.read_pixel_bytes(), at, behind))
             }).await.ok().flatten();
             let drawn = data.and_then(|(w, h, alpha, stride, bytes, [x, y, width, height], behind)| {
@@ -229,7 +339,7 @@ impl Images {
                 let texture = gdk::MemoryTexture::new(w, h, format, &bytes, stride);
                 let snapshot = gtk4::Snapshot::new();
                 snapshot.append_texture(&texture, &graphene::Rect::new(x as f32, y as f32, width as f32, height as f32));
-                Some((snapshot.to_paintable(Some(&graphene::Size::new(WIDTH as f32, HEIGHT as f32)))?, behind))
+                Some((snapshot.to_paintable(Some(&graphene::Size::new(frame.0 as f32, frame.1 as f32)))?, behind))
             });
             let Some(entry) = this.0.borrow_mut().insert(path.clone(), Loaded::Ready(drawn.clone())) else { this.0.borrow_mut().remove(&path); return };
             if let Loaded::Waiting(all) = entry {

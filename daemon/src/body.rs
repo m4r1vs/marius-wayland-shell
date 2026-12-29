@@ -1,0 +1,139 @@
+//! The block of a page that is there to be read: a result, or what the page is about.
+use crate::{blob::{Blob, Shape}, cell::glyph};
+use gtk4::{pango::{EllipsizeMode, WrapMode}, prelude::*};
+use protocol::{Size, State};
+use std::cell::RefCell;
+
+const TILE: i32 = 56;
+/// Of the style sheet
+const PAD: i32 = 20;
+const SPACE: i32 = 16;
+/// Two lines, on the smallest monitor
+const LEAST: i32 = 48;
+
+pub struct Body {
+    pub root: gtk4::Box,
+    tile: gtk4::Overlay,
+    cookie: Blob,
+    sign: gtk4::Label,
+    image: gtk4::Image,
+    caption: gtk4::Label,
+    /// One for each size. GTK only reads the style of a changed class in the next frame, and the height is needed now
+    texts: [gtk4::Label; 4],
+    detail: gtk4::Label,
+    scroll: gtk4::ScrolledWindow,
+    shown: RefCell<Option<protocol::Body>>,
+}
+
+const CLASSES: [&[&str]; 4] = [&["text"], &["text", "middle"], &["text", "large"], &["text", "mono"]];
+
+/// How large a text is depends on how much there is to read
+fn size(body: &protocol::Body) -> Size {
+    let text = body.text.as_deref().unwrap_or_default();
+    match (body.size, text.chars().count(), text.trim_end().lines().count()) {
+        (Size::Auto, 0..=24, 0..=1) => Size::Large,
+        (Size::Auto, 0..=120, 0..=3) => Size::Auto,
+        (Size::Auto, ..) => Size::Small,
+        (size, ..) => size,
+    }
+}
+
+impl Body {
+    pub fn new() -> Self {
+        let cookie = Blob::new(Shape { lobes: 9, size: TILE as f64, depth: 0.06, turn: 0.0 });
+        cookie.set_size_request(TILE, TILE);
+        let tile = gtk4::Overlay::builder().css_classes(["about"]).child(&cookie).valign(gtk4::Align::Start).overflow(gtk4::Overflow::Hidden).build();
+        let (sign, image) = (gtk4::Label::builder().css_classes(["sign"]).build(), gtk4::Image::builder().pixel_size(TILE).build());
+        tile.add_overlay(&sign);
+        tile.add_overlay(&image);
+        let label = |class: &str| gtk4::Label::builder().css_classes([class]).xalign(0.0).build();
+        let (caption, detail) = (label("caption"), label("detail"));
+        caption.set_ellipsize(EllipsizeMode::End);
+        detail.set_wrap(true);
+        detail.set_wrap_mode(WrapMode::WordChar);
+        detail.set_lines(2);
+        detail.set_ellipsize(EllipsizeMode::End);
+        let page = gtk4::Box::builder().valign(gtk4::Align::Start).build();
+        let sizes = CLASSES.map(|classes| {
+            let wrap = if classes.contains(&"mono") { WrapMode::Word } else { WrapMode::WordChar };
+            let text = gtk4::Label::builder().xalign(0.0).yalign(0.0).hexpand(true).wrap(true).wrap_mode(wrap).visible(false).build();
+            text.set_css_classes(classes);
+            page.append(&text);
+            text
+        });
+        let scroll = gtk4::ScrolledWindow::builder().child(&page).vscrollbar_policy(gtk4::PolicyType::External).hscrollbar_policy(gtk4::PolicyType::External).focusable(false).build();
+        let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(4).hexpand(true).valign(gtk4::Align::Center).build();
+        for w in [caption.upcast_ref::<gtk4::Widget>(), scroll.upcast_ref(), detail.upcast_ref()] { texts.append(w) }
+        let root = gtk4::Box::builder().css_classes(["body"]).spacing(SPACE).visible(false).build();
+        root.append(&tile);
+        root.append(&texts);
+        Self { root, tile, cookie, sign, image, caption, texts: sizes, detail, scroll, shown: RefCell::default() }
+    }
+
+    pub fn show(&self, body: Option<&protocol::Body>) {
+        if self.shown.borrow().as_ref() == body { return }
+        self.shown.replace(body.cloned());
+        self.root.set_visible(body.is_some());
+        let none = protocol::Body::default();
+        let body = body.unwrap_or(&none);
+        let set = |label: &gtk4::Label, text: Option<&String>| {
+            label.set_visible(text.is_some_and(|t| !t.is_empty()));
+            label.set_text(text.map_or("", String::as_str));
+        };
+        set(&self.caption, body.caption.as_ref());
+        set(&self.detail, body.detail.as_ref());
+        let here = match size(body) { _ if body.mono => 3, Size::Large => 2, Size::Auto => 1, Size::Small => 0 };
+        for (n, label) in self.texts.iter().enumerate() { set(label, body.text.as_ref().filter(|_| n == here)) }
+        self.scroll.set_visible(self.texts[here].get_visible());
+        self.scroll.vadjustment().set_value(0.0);
+        self.tile.set_visible(body.icon.is_some());
+        let icon = body.icon.clone().unwrap_or_default();
+        self.sign.set_text(icon.name.as_deref().map(glyph).or(icon.text.as_deref()).unwrap_or_default());
+        self.image.set_visible(icon.path.is_some() || icon.app.is_some());
+        if let Some(path) = &icon.path { self.image.set_from_file(Some(path)) }
+        if let Some(app) = &icon.app { self.image.set_icon_name(Some(app)) }
+        let state = if self.image.get_visible() { "image" } else { match body.state { State::Active => "active", State::Urgent => "urgent", _ => "plain" } };
+        self.tile.set_css_classes(&["about", state]);
+        self.cookie.set_opacity(if state == "active" { 1.0 } else { 0.0 });
+    }
+
+    /// Of the block with this width, whose text scrolls if it were higher than `most`
+    pub fn height(&self, width: i32, most: i32) -> i32 {
+        if !self.root.get_visible() { return 0 }
+        let vertical = gtk4::Orientation::Vertical;
+        if self.scroll.get_visible() {
+            // A scrolled window does not know how high its text is with this width
+            let inside = width - 2 * PAD - if self.tile.get_visible() { TILE + SPACE } else { 0 };
+            let text = self.texts.iter().find(|t| t.get_visible()).map_or(0, |t| t.measure(vertical, inside.max(t.measure(gtk4::Orientation::Horizontal, -1).0)).1);
+            self.scroll.set_height_request(0);
+            let rest = self.root.measure(vertical, width).1;
+            self.scroll.set_height_request(text.min((most - rest).max(LEAST)));
+        }
+        self.root.measure(vertical, width).1
+    }
+
+    /// Whether there was something to scroll
+    pub fn leaf(&self, down: bool) -> bool {
+        let at = self.scroll.vadjustment();
+        if !self.root.get_visible() || at.upper() <= at.page_size() + 1.0 { return false }
+        let step = (at.page_size() - 24.0).max(24.0);
+        at.set_value(at.value() + if down { step } else { -step });
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        let of = |text: &str| size(&protocol::Body { text: Some(text.into()), ..Default::default() });
+        assert_eq!(of("384 400 km"), Size::Large);
+        assert_eq!(of("one\ntwo"), Size::Auto);
+        assert_eq!(of("a sentence with a few more words than that"), Size::Auto);
+        assert_eq!(of("1\n2\n3\n4"), Size::Small);
+        assert_eq!(of(&"word ".repeat(40)), Size::Small);
+        assert_eq!(size(&protocol::Body { text: Some("1\n2\n3\n4".into()), size: Size::Large, ..Default::default() }), Size::Large);
+    }
+}

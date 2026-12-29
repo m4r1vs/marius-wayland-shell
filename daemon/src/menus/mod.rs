@@ -1,15 +1,45 @@
 //! Menus of the shell itself. They are back ends like all others, only without a process.
+#[cfg(feature = "bluetooth")]
+mod bluetooth;
+mod bus;
 mod clipboard;
 mod emoji;
+mod notify;
+#[cfg(feature = "power")]
+mod power;
 mod run;
 mod search;
+#[cfg(feature = "ssh")]
+mod ssh;
+#[cfg(feature = "wifi")]
+mod wifi;
+#[cfg(test)]
+pub mod test;
 
 pub use {emoji::read_emoji, search::read_apps};
 use crate::server::Backend;
 use std::{env, io::{self, Write}, process::{Command, Stdio}};
 
-pub fn find(name: &str) -> Option<fn(&Backend)> {
-    match name { "search" => Some(search::search), "clipboard" => Some(clipboard::clipboard), "emoji" => Some(emoji::emoji), _ => None }
+/// A menu runs in a thread of its own until its window is closed, so it may block, and it must not touch GTK
+pub struct Builtin { pub run: fn(&Backend), /** It gets its part of settings.json */ pub settings: bool }
+
+/// Only those that are written: `READY` is in the file of each menu
+pub fn find(name: &str) -> Option<Builtin> {
+    let (run, settings, ready): (fn(&Backend), bool, bool) = match name {
+        "search" => (search::search, false, true),
+        "clipboard" => (clipboard::clipboard, false, true),
+        "emoji" => (emoji::emoji, false, true),
+        #[cfg(feature = "power")]
+        "power" => (power::power, true, power::READY),
+        #[cfg(feature = "ssh")]
+        "ssh" => (ssh::ssh, true, ssh::READY),
+        #[cfg(feature = "bluetooth")]
+        "bluetooth" => (bluetooth::bluetooth, false, bluetooth::READY),
+        #[cfg(feature = "wifi")]
+        "wifi" => (wifi::wifi, false, wifi::READY),
+        _ => return None,
+    };
+    ready.then_some(Builtin { run, settings })
 }
 
 /// The focus is back where it was by now

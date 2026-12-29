@@ -13,15 +13,32 @@ window { background: none; color: var(--on-surface); }
 .search overlay label { color: var(--on-accent); font-size: 28px; }
 .search text { font-size: 28px; caret-color: var(--accent); }
 .search text placeholder { color: alpha(var(--on-accent-container), 0.6); }
+.about-text { font-size: 15px; font-weight: 500; color: alpha(var(--on-accent-container), 0.75); }
 .status { font-size: 18px; font-weight: 500; font-feature-settings: "tnum"; }
-.status.confirm { padding: 8px 18px; margin-right: -16px; border-radius: 24px; background: var(--error); color: var(--on-error); font-weight: 600; }
+.status.confirm { padding: 8px 18px; margin-right: -16px; border-radius: 24px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.status.danger { background: var(--error); color: var(--on-error); }
 
 .panel { padding: 12px; background: var(--surface); transition: background-color 200ms; }
 .note { padding: 18px 28px; font-size: 18px; font-weight: 500; border-radius: 32px; color: var(--on-surface-variant); }
 .note.error { margin-bottom: 4px; background: var(--error-container); color: var(--on-error-container); }
+.note.good { margin-bottom: 4px; background: var(--tertiary-container); color: var(--on-tertiary-container); }
 stage { border-radius: 32px; }
+stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
+.heading { padding-top: 6px; font-size: 14px; letter-spacing: 0.5px; color: var(--on-surface-variant); }
 
-.row, .tile {
+/* The keys of the selected row */
+.footer { padding: 6px 12px 0 0; }
+.chip { padding: 2px 4px 2px 10px; border-radius: 10px; background: var(--surface-container-high); color: var(--on-surface-variant); }
+.chip label { font-size: 13px; font-weight: 500; }
+.chip .key { padding: 1px 7px; border-radius: 7px; background: var(--surface-container-highest); }
+.chip.danger { background: var(--error-container); color: var(--on-error-container); }
+.chip.danger .key { background: alpha(var(--on-error-container), 0.12); }
+.chip.asks { background: var(--accent); color: var(--on-accent); }
+.chip.asks .key { background: alpha(var(--on-accent), 0.2); }
+.chip.danger.asks { background: var(--error); color: var(--on-error); }
+.chip.danger.asks .key { background: alpha(var(--on-error), 0.2); }
+
+.row, .tile, .card, .picture {
   border-radius: 8px; background: var(--surface-container); color: var(--on-surface);
   transition: border-radius var(--corners), background-color 150ms, color 150ms;
 }
@@ -45,6 +62,18 @@ stage { border-radius: 32px; }
 .selected blob { color: var(--on-accent); }
 .sign { font-size: 26px; color: var(--on-secondary-container); transition: color 150ms; }
 .selected .sign { color: var(--accent); }
+.selected.asks { background: var(--error); color: var(--on-error); }
+.selected.asks blob { color: var(--on-error); }
+.selected.asks .sign { color: var(--error); }
+/* Between and behind the others */
+.quiet .title { color: var(--on-surface-variant); }
+.quiet:not(.selected) blob { color: transparent; }
+.quiet:not(.selected) .sign { color: var(--on-surface-variant); }
+.quiet.selected .title { color: inherit; }
+.pin { font-size: 16px; color: var(--tertiary); }
+.selected .pin { color: inherit; }
+.row blob.spinner, .tile blob.spinner, .card blob.spinner, .picture blob.spinner, .active blob.spinner, .urgent blob.spinner { color: var(--accent); }
+.selected blob.spinner { color: var(--on-accent); }
 .title { font-size: 20px; }
 .title.long { font-size: 18px; font-weight: 500; }
 .subtitle { font-size: 16px; font-weight: 400; opacity: 0.75; }
@@ -66,12 +95,49 @@ stage { border-radius: 32px; }
 .tile .mark { margin-bottom: 6px; }
 .tile.selected { border-radius: 48px; }
 
+.card { padding: 16px 16px 0 20px; }
+.card .value { margin-bottom: 4px; font-size: 28px; font-weight: 500; font-feature-settings: "tnum"; }
+.card .mark { min-width: 28px; min-height: 28px; }
+.card .sign { font-size: 24px; color: inherit; }
+.card .title { font-size: 18px; }
+.card .subtitle { font-size: 15px; }
+.card.selected { border-radius: 36px; }
+
+/* Corners of the picture are 8px less round than those around it */
+.picture { background: none; }
+.picture.active { background: var(--secondary-container); }
+.picture.selected { background: var(--accent-container); color: var(--on-accent-container); }
+.picture, .picture.selected { border-radius: 28px; }
+.picture .photo, .picture.selected .photo { border-radius: 20px; }
+.picture .photo.filled { background: none; }
+.picture .title { margin-top: 7px; font-size: 16px; font-weight: 500; }
+.picture .mark blob { color: transparent; }
+.picture .sign { font-size: 40px; color: var(--on-surface-variant); }
+
 /* One corner is tighter, like that of its panel */
 .panel.grid { padding: 18px 20px; border-radius: 44px 44px 44px 12px; }
 .grid stage { border-radius: 0; }
 .cell { border-radius: 16px; transition: border-radius var(--corners), background-color 100ms; }
 .cell .sign { font-size: 48px; }
 .cell.selected { border-radius: 38px 38px 38px 8px; }
+
+/* What is there to be read, above the rows */
+.body { margin-bottom: 4px; padding: 20px; border-radius: 32px 32px 8px 8px; background: var(--surface-container); color: var(--on-surface); }
+.body.alone { margin-bottom: 0; border-radius: 32px; }
+.note + .body { border-top-left-radius: 8px; border-top-right-radius: 8px; }
+.about { min-width: 56px; min-height: 56px; border-radius: 16px; background: var(--surface-container-highest); color: var(--on-surface); }
+.about.active, .about.image { background: none; }
+.about.urgent { background: var(--primary-container); color: var(--on-primary-container); }
+.about.active blob { color: var(--tertiary-container); }
+.about .sign { color: var(--on-surface); }
+.about.active .sign { color: var(--on-tertiary-container); }
+.about.urgent .sign { color: var(--on-primary-container); }
+.caption { font-size: 16px; font-weight: 500; color: var(--on-surface-variant); }
+.detail { font-size: 16px; font-weight: 400; color: var(--on-surface-variant); }
+.body .text { font-size: 18px; font-weight: 400; line-height: 1.45; }
+.body .text.middle { font-size: 24px; font-weight: 500; line-height: 1.3; }
+.body .text.large { font-size: 36px; font-weight: 500; line-height: 1.2; }
+.body .text.mono { font-family: monospace, "Symbols Nerd Font"; font-size: 15px; }
 
 /* After typing, see picker.rs */
 .still, .still * { transition: none; }

@@ -5,11 +5,13 @@ use async_channel::{Receiver, Sender, unbounded};
 use gtk4::glib;
 use protocol::*;
 use serde::Deserialize;
-use std::{collections::{BTreeSet, HashMap}, env, fs, io::{self, BufReader, Read}, net::Shutdown, os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
-    process::{Child, Command, Stdio}, sync::{LazyLock, Mutex, atomic::{AtomicU64, Ordering}}, path::PathBuf, thread};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, env, fs, io::{self, BufReader, Read}, net::Shutdown, os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
+    process::{Child, Command, Stdio}, sync::{LazyLock, Mutex, atomic::{AtomicU64, Ordering}}, path::{Path, PathBuf}, thread};
 
+// They are read at once
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
-    Open { session: u64, name: String, view: Option<View>, to: Sender<FromShell>, at: i64 },
+    Open { session: u64, name: String, given: Given, view: Option<View>, to: Sender<FromShell>, at: i64 },
     Message(u64, ToShell),
     /// The back end is gone, with what went wrong
     End(u64, Option<String>),
@@ -17,8 +19,20 @@ pub enum Event {
     Warm(Vec<Row>),
 }
 
+/// What the caller has added to the name of a menu
+#[derive(Default, PartialEq)]
+pub struct Given { pub args: Vec<String>, pub env: BTreeMap<String, String> }
+
 /// The side of a back end, for those inside of the shell too
-pub struct Backend { pub session: u64, pub window: Sender<Event>, pub events: Receiver<FromShell> }
+pub struct Backend {
+    pub session: u64, pub window: Sender<Event>, pub events: Receiver<FromShell>,
+    /// Those of `wayland-shell menu NAME [ARG]…`
+    #[allow(dead_code)] // Until a menu uses them
+    pub args: Vec<String>,
+    /// Its part of settings.json, `null` if there is none
+    #[allow(dead_code)]
+    pub settings: serde_json::Value,
+}
 impl Backend {
     pub fn send(&self, message: ToShell) -> bool { self.window.send_blocking(Event::Message(self.session, message)).is_ok() }
     pub fn next(&self) -> Option<FromShell> { self.events.recv_blocking().ok() }
@@ -102,7 +116,7 @@ fn client(stream: UnixStream, window: Sender<Event>, at: i64) -> io::Result<()> 
         Request::Open(open) => {
             check(open.v)?;
             let session = SESSION.fetch_add(1, Ordering::Relaxed);
-            let _ = window.send_blocking(Event::Open { session, name: String::new(), view: open.view, to: sender, at });
+            let _ = window.send_blocking(Event::Open { session, name: String::new(), given: Given::default(), view: open.view, to: sender, at });
             thread::spawn(move || {
                 let _ = forward(session, &mut from, &window);
                 let _ = window.send_blocking(Event::End(session, None));
@@ -137,7 +151,7 @@ fn forward(session: u64, from: &mut impl io::BufRead, window: &Sender<Event>) ->
     Ok(())
 }
 
-fn open_menu(menu: Menu, window: Sender<Event>, at: i64, client: UnixStream) -> io::Result<()> {
+fn open_menu(mut menu: Menu, window: Sender<Event>, at: i64, client: UnixStream) -> io::Result<()> {
     check(menu.v)?;
     // Read each time, so a rebuild needs no reload. One with the name of a built in menu replaces it
     let path = env::var_os("WAYLAND_SHELL_MENUS").map_or_else(|| config("menus.json"), PathBuf::from);
@@ -149,16 +163,21 @@ fn open_menu(menu: Menu, window: Sender<Event>, at: i64, client: UnixStream) -> 
     let known = registered.remove(&menu.name);
     let builtin = if known.is_none() { menus::find(&menu.name) } else { None };
     if known.is_none() && builtin.is_none() { return Err(io::Error::other(format!("there is no menu {}", menu.name))) }
+    // Never with defaults instead of a file that is damaged: they could be the wrong commands
+    let settings = match &builtin { Some(menu_) if menu_.settings => settings(&menu.name)?, _ => serde_json::Value::Null };
     let known = known.unwrap_or_default();
+    let wanted = |name: &str| known.env.iter().any(|w| w.strip_suffix('*').map_or(w == name, |start| name.starts_with(start)));
+    menu.env.retain(|name, _| wanted(name));
+    let given = Given { args: menu.args.clone(), env: menu.env.clone() };
     let session = SESSION.fetch_add(1, Ordering::Relaxed);
     let (sender, answers) = unbounded();
-    let _ = window.send_blocking(Event::Open { session, name: menu.name.clone(), view: known.view.clone(), to: sender, at });
+    let _ = window.send_blocking(Event::Open { session, name: menu.name.clone(), given, view: known.view.clone(), to: sender, at });
     let (events_to, events) = unbounded();
     let mut child: Option<Child> = None;
     let mut stdin = None;
     if let Some(builtin) = builtin {
-        let backend = Backend { session, window: window.clone(), events };
-        thread::spawn(move || { builtin(&backend); let _ = backend.window.send_blocking(Event::End(session, None)); });
+        let backend = Backend { session, window: window.clone(), events, args: menu.args, settings };
+        thread::spawn(move || { (builtin.run)(&backend); let _ = backend.window.send_blocking(Event::End(session, None)); });
     } else {
         match program(&known, menu) {
             Ok(mut started) => {
@@ -184,11 +203,41 @@ fn open_menu(menu: Menu, window: Sender<Event>, at: i64, client: UnixStream) -> 
     Ok(())
 }
 
+/// The part of `settings.json` for this menu. Read each time, so a rebuild needs no restart
+fn settings(menu: &str) -> io::Result<serde_json::Value> {
+    settings_in(&env::var_os("WAYLAND_SHELL_SETTINGS").map_or_else(|| config("settings.json"), PathBuf::from), menu)
+}
+fn settings_in(path: &Path, menu: &str) -> io::Result<serde_json::Value> {
+    match fs::read(path) {
+        Ok(text) => {
+            let mut all: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&text).map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
+            Ok(all.get_mut(menu).map(serde_json::Value::take).unwrap_or_default())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(serde_json::Value::Null),
+        Err(error) => Err(error),
+    }
+}
+
 fn program(known: &Registered, menu: Menu) -> io::Result<Child> {
     let (program, args) = known.run.split_first().ok_or_else(|| io::Error::other("the menu has no program"))?;
-    let wanted = |name: &str| known.env.iter().any(|w| w.strip_suffix('*').map_or(w == name, |start| name.starts_with(start)));
     let mut command = Command::new(program);
-    command.args(args).args(menu.args).envs(menu.env.into_iter().filter(|(name, _)| wanted(name))).stdin(Stdio::piped()).stdout(Stdio::piped());
+    command.args(args).args(menu.args).envs(menu.env).stdin(Stdio::piped()).stdout(Stdio::piped());
     if let Some(cwd) = menu.cwd.filter(|cwd| cwd.is_dir()) { command.current_dir(cwd); }
     command.spawn().map_err(|error| io::Error::other(format!("{program}: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_settings_are_no_defaults() {
+        let path = env::temp_dir().join(format!("wayland-shell-settings-{}.json", std::process::id()));
+        assert_eq!(settings_in(&path, "power").expect("a missing file"), serde_json::Value::Null);
+        for (text, wanted) in [(r#"{"power":{"lock":["a"]},"ssh":{}}"#, Some(r#"{"lock":["a"]}"#)), ("{}", Some("null")), (r#"{"power":"#, None), ("[]", None), ("", None)] {
+            fs::write(&path, text).expect("a file");
+            assert_eq!(settings_in(&path, "power").ok().map(|v| v.to_string()).as_deref(), wanted, "{text}");
+        }
+        fs::remove_file(&path).expect("the file");
+    }
 }

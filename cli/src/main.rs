@@ -1,19 +1,22 @@
 //! The client. A plain binary without GTK, as it runs for each key press.
 use protocol::*;
-use std::{collections::BTreeMap, env, io::{self, BufRead, BufReader, Write}, net::Shutdown, process::{Command, ExitCode, Stdio}, thread};
+use serde::Serialize;
+use std::{collections::BTreeMap, env, fmt::Display, io::{self, BufRead, BufReader, Write}, net::Shutdown, process::{Command, ExitCode, Stdio}, thread};
 
 const HELP: &str = "\
 wayland-shell daemon                    the shell itself
 wayland-shell menu NAME [ARG]…          open a menu; exits once it is open, with --wait when it is closed
-wayland-shell pick [OPTION]…            a list from stdin, the choice on stdout, 1 if cancelled
-    --placeholder TEXT  --status TEXT  --columns N  --grid  --multi  --text  --secret  --accent ROLE
+wayland-shell pick [OPTION]…            a list from stdin, the choice on stdout; 1 if cancelled, 2 if it could not open
+    --placeholder TEXT  --status TEXT  --icon NAME  --columns N  --grid  --multi  --text  --secret  --accent ROLE
+    --other LABEL   what is typed can be chosen too, whether it is a row or not
+    --json          {\"id\": …} for a row, {\"text\": …} for typed text, {\"ids\": […]} with --multi
 wayland-shell run PROGRAM [ARG]…        a back end that is not registered
 wayland-shell get | watch               states as JSON: locked, dnd, menu, theme
 wayland-shell refresh ITEM              an item of the bar has something new
 wayland-shell dnd NAME on|off           do not disturb, for as long as NAME wants it
 wayland-shell lock";
 
-fn fail(text: impl std::fmt::Display) -> ExitCode { eprintln!("wayland-shell: {text}"); ExitCode::from(2) }
+fn fail(text: impl Display) -> ExitCode { eprintln!("wayland-shell: {text}"); ExitCode::from(2) }
 
 /// Prints what comes back
 fn ask(request: Request) -> io::Result<ExitCode> {
@@ -49,8 +52,13 @@ fn menu(mut args: Vec<String>) -> io::Result<ExitCode> {
     Ok(fail("the shell ended"))
 }
 
+/// What `pick --json` prints
+#[derive(Serialize)]
+enum Chosen { #[serde(rename = "id")] Row(String), #[serde(rename = "text")] Text(String), #[serde(rename = "ids")] Rows(Vec<String>) }
+
 fn pick(args: Vec<String>) -> io::Result<ExitCode> {
     let mut view = View { id: "pick".into(), ..Default::default() };
+    let mut json = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| io::Error::other(format!("{arg} needs a value")));
@@ -59,6 +67,9 @@ fn pick(args: Vec<String>) -> io::Result<ExitCode> {
             "--status" => view.status = Some(value()?),
             "--columns" => view.columns = value()?.parse().map_err(io::Error::other)?,
             "--accent" => view.accent = match value()?.as_str() { "secondary" => Accent::Secondary, "tertiary" => Accent::Tertiary, _ => Accent::Primary },
+            "--icon" => view.icon = Icon::name(&value()?),
+            "--other" => view.other = Some(Other::new("other", &value()?, When::Always)),
+            "--json" => json = true,
             "--multi" => view.multi = true,
             "--grid" => view.layout = Layout::Grid,
             "--text" => (view.input, view.layout) = (Input::Text, Layout::Prompt),
@@ -66,7 +77,7 @@ fn pick(args: Vec<String>) -> io::Result<ExitCode> {
             _ => return Ok(fail(format!("unknown option {arg}"))),
         }
     }
-    let rows = view.layout != Layout::Prompt;
+    let (rows, multi) = (view.layout != Layout::Prompt, view.multi);
     let stream = connect(&Request::Open(Open { v: VERSION, view: Some(view) }))?;
     let to = stream.try_clone()?;
     if rows { thread::spawn(move || rows_from_stdin(to)); }
@@ -74,13 +85,15 @@ fn pick(args: Vec<String>) -> io::Result<ExitCode> {
     while let Some(message) = read(&mut from)? {
         let chosen = match message {
             FromShell::Error(error) => return Ok(fail(error.text)),
-            FromShell::Pick(pick) if pick.ids.is_empty() => pick.id,
-            FromShell::Pick(pick) => pick.ids.join("\n"),
-            FromShell::Submit(text) => text.text,
+            // Text that is no row. With marked rows, those are meant
+            FromShell::Pick(pick) if pick.id.is_empty() && pick.action == "other" && pick.ids.is_empty() => Chosen::Text(pick.query),
+            FromShell::Pick(pick) if pick.ids.is_empty() && !(json && multi) => Chosen::Row(pick.id),
+            FromShell::Pick(pick) => Chosen::Rows(if pick.ids.is_empty() { vec![pick.id] } else { pick.ids }),
+            FromShell::Submit(text) => Chosen::Text(text.text),
             FromShell::Closed(_) => return Ok(ExitCode::FAILURE),
             _ => continue,
         };
-        println!("{chosen}");
+        println!("{}", if json { serde_json::to_string(&chosen)? } else { match chosen { Chosen::Row(text) | Chosen::Text(text) => text, Chosen::Rows(ids) => ids.join("\n") } });
         write(from.get_ref(), &ToShell::Close(Empty {}))?;
         // Not before the window is gone, as the next step may need the focus
         while read::<FromShell>(&mut from)?.is_some_and(|m| !matches!(m, FromShell::Closed(_))) {}
@@ -148,5 +161,5 @@ fn main() -> ExitCode {
         ("help" | "--help" | "-h", _) => { println!("{HELP}"); return ExitCode::SUCCESS }
         _ => return fail(HELP),
     };
-    result.unwrap_or_else(|error| fail(error))
+    result.unwrap_or_else(fail)
 }

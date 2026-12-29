@@ -1,4 +1,4 @@
-# Protocol, draft 3
+# Protocol, draft 4
 
 One daemon on one end, everything else on the other. The library `wayland-shell-protocol` in `protocol/` has the same messages as Rust types, and its test reads every example below.
 
@@ -30,7 +30,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `lock` | there is no message to unlock, on purpose |
 
 ```json
-{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi"]}}
+{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note"]}}
 {"closed": {"reason": "picked"}}
 {"states": {"locked": false, "dnd": true, "menu": "bluetooth"}}
 {"ok": {}}
@@ -40,7 +40,9 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 - `closed` comes two frames after the window gave up the keyboard, so a paste arrives in the window below. Reasons: `picked`, `cancelled`, `replaced`, `locked`, `unsupported`, `error`.
 - No menu opens while the session is locked, or if the compositor does not say. `states` has no `locked` then, and callers have to treat that and a failed `get` as locked.
 - A request that the daemon does not know gets an `error`.
-- Opening the menu that is open closes it. Any other one replaces it.
+- `features` says what this shell can do beyond draft 1, so that a back end can choose another way with an older one: a word for each addition below.
+- `closed` is about the window, not about the program behind it, which may still work on something.
+- Opening the menu that is open closes it, as a second press of its key does. With arguments or variables of the caller it replaces the open one, unless they are the same. Any other menu replaces it too.
 
 ## Menus
 
@@ -66,9 +68,11 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 {"rows": [{"id": "c1", "title": "#DBE99B", "icon": {"color": "#DBE99B"}}, {"id": "p1", "title": "3 MiB png", "image": "/run/user/1000/thumb.png"}]}
 {"update": {"id": "device:AA", "hint": "Connected · 79%"}}
 {"remove": ["device:BB"]}
+{"set": [{"id": "device:AA", "title": "Headphones", "hint": "Connected", "state": ["active"], "section": "Devices"}, {"id": "power", "title": "Power", "section": "Switches"}]}
 {"clear": {}}
 {"done": {}}
 {"error": {"text": "Could not connect to MX Keys"}}
+{"note": {"text": "Connected"}}
 {"close": {}}
 ```
 
@@ -76,23 +80,84 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 
 | Field | |
 |---|---|
-| `layout` | `list`, `grid`, `tiles`, `text`, `prompt`; `columns` for the first three. A `grid` only shows the `icon` of its rows, such as an emoji, and has 10 columns if nothing else is said |
+| `layout` | `list`, `grid`, `tiles`, `text`, `prompt`; `columns` for the first three. A `grid` only shows the `icon` of its rows, such as an emoji, and has 10 columns if nothing else is said. `text` shows no rows, `text` is for a page to read |
 | `lines` | how many lines a title may have. Rows are then as high as their text |
+| `width` | `normal` or `wide`, for pictures |
 | `accent` | `primary`, `secondary`, `tertiary`, or `off` for something that is turned off |
 | `input` | `filter`: the shell searches. `query`: the back end does. `text`, `secret`: to submit. `none` |
+| `search` | what the shell searches: `all`, or `title` for only titles and `keywords` |
 | `sort` | `match` or `none`, while searching |
-| `other` | an action for text that matches no row, such as a web search |
+| `query` | puts this text into the field, `""` empties it. Without it the text stays |
+| `hint` | a quiet second line in the field |
+| `other` | an action for text that is no row, see below |
 | `parent` | Backspace in an empty field sends `back` |
 | `multi` | Tab marks rows |
-| `select`, `busy`, `actions` | row to select, progress, actions for all rows without their own |
+| `select` | the row to select. If it is not there yet, as soon as it comes, unless the user has moved meanwhile |
+| `busy`, `actions` | progress, actions for all rows without their own |
 | `status` | something worth knowing on the right of the search field, such as `2 connected`. Nothing if it is not set |
-| `title`, `text`, `placeholder`, `empty`, `icon` | content |
+| `body` | a block to read above the rows, see below |
+| `title`, `text`, `placeholder`, `empty`, `icon` | content. `icon` is in the field, a `path` in its full height |
 
-**A row** has `id` (required), `title`, `subtitle`, `hint`, `keywords` (searched, not shown), `icon`, `image`, `state` (`active`, `urgent`, `disabled`), `section`, `actions` and `weight`. All text is plain. A row with a known `id` replaces it. An `icon` is a `name` from our own table (a glyph here, an SF Symbol on macOS), an `app` icon, a `path`, a `text` such as an emoji, or a `color`.
+A page that is left loses its rows. After `back`, send its view and rows again.
+
+**A row** has `id` (required), `title`, `subtitle`, `hint`, `keywords` (searched, not shown), `icon`, `image`, `state` (`active`, `urgent`, `disabled`), `value`, `section`, `actions` and `weight`. All text is plain. A row with a known `id` replaces it in its place, which is also how `keywords` and `section` change, as `update` does not have them. An `icon` is a `name` from our own table (a glyph here, an SF Symbol on macOS), an `app` icon, a `path`, a `text` such as an emoji, or a `color`.
 
 `weight` says how much a row is used, from 0 (or not set) to 1. While searching with `sort` `match`, it decides between rows that match at the start of a word, and a row with a high one can come before a better match without one, but never before a row whose whole title was typed. Without a text, rows stay in the order in which they were sent.
 
-**The first action is Enter.** Others have a key. `confirm` asks on the first press and runs on the second.
+**The first action is Enter.** Others have a key, and the shell shows those of the selected row at the bottom with their keys. `confirm` asks on the first press and runs on the second, `danger` puts both in the color of errors.
+
+**What is searched** is the title, subtitle, hint and `keywords` of a row. If hints are values or states, typing `on` or `45` would find the wrong row. `search` `title` leaves them out:
+
+```json
+{"view":{"id":"main","placeholder":"Night Light…","search":"title"}}
+```
+
+**Text in the field.** `query` sets it, without an event `query` for it, and the shell searches with it at once. `hint` is one line under the text. It says what the field understands or what the question is about:
+
+```json
+{"view":{"id":"q7","parent":"q6","input":"query","query":"42 "}}
+{"view":{"id":"main","input":"query","placeholder":"Ask a Question…","hint":"Wolfram|Alpha first, then Computer · start with . to ask Computer directly"}}
+```
+
+**A `body`** has a `caption` above, the `text`, a `detail` below, and an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`). The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. A text that is too long scrolls. It cannot be selected, and as everything it is plain text:
+
+```json
+{"view":{"id":"q3","parent":"main","input":"query","body":{"caption":"distance to the moon","text":"384 400 km","detail":"Wolfram|Alpha"}}}
+{"view":{"id":"s:42","parent":"main","search":"title","body":{"icon":{"name":"schedule"},"state":"active","text":"Morning brief","caption":"Schedule","detail":"Every weekday at 07:30 · next in 9 h"}}}
+{"view":{"id":"doctor","parent":"main","layout":"text","input":"none","body":{"caption":"Radio doctor","text":"awdl0: up\nchannel 6","mono":true}}}
+```
+
+**Text that is no row.** Without `when`, `other` runs if nothing matches. With `always` the text is a row of its own after those that match, with `label` as its hint, and Ctrl+Enter picks it whatever is selected. With `number` that row comes first if the text is a number such as `10`, `-3`, `2.5` or `45 %`; other text is as without `when`. The `pick` has an empty `id`, the action's `id` and the text in `query`:
+
+```json
+{"view":{"id":"folder","search":"title","placeholder":"Select Folder…","other":{"id":"path","label":"Use this path","when":"always","icon":{"name":"folder"}}}}
+{"view":{"id":"room:1","search":"title","other":{"id":"level","label":"Set brightness","when":"number"}}}
+```
+
+**All rows at once.** `rows` adds at the end. `set` makes these the rows of the page, in this order and in one frame. The selection stays on its row, or next to where it was if that is gone.
+
+```json
+{"set":[{"id":"aa","title":"Headphones","hint":"Connected","state":["active"],"section":"Paired"},{"id":"bb","title":"Keyboard","section":"Paired"}]}
+```
+
+**Sections.** Where the `section` of a row is another one than that of the row before, its name is a heading. The shell does not sort by it, and while searching with `sort` `match` there are no headings.
+
+**Tiles.** With an `image` a tile is the picture, 16:9, with the title under it. Send small files, about 688 × 388, not the originals. A row can come without one and get it with `update`. With a `value` a tile shows that large, with the icon in the corner, title and subtitle below. In a list, `value` takes the place of the hint if there is none.
+
+```json
+{"view":{"id":"main","layout":"tiles","columns":3,"width":"wide","search":"title","placeholder":"Select a Wallpaper…"}}
+{"row":{"id":"dunes.jpg","title":"dunes","image":"/tmp/example/thumbs/dunes.jpg"}}
+{"row":{"id":"room:2","title":"Kitchen","subtitle":"Relax","value":"45 %","icon":{"name":"light-on"},"state":["active"]}}
+```
+
+**States.** `active`, `urgent` and `disabled`; `busy` has a spinner and ignores Enter; `quiet` stands back behind the others; `pinned` has a pin after its title.
+
+**Errors and notes.** An `error` stays until the user tries something again (`pick`, `submit`), another page, a `note`, or an empty one. A `note` is a success. It goes away after 2.5 s or with the next key.
+
+```json
+{"note":{"text":"Pinned"}}
+{"error":{"text":""}}
+```
 
 ## To the back end
 
@@ -113,8 +178,17 @@ wayland-shell menu NAME [ARG]…      pick [OPTION]…      run PROGRAM [ARG]…
 wayland-shell get | watch | refresh ITEM | dnd NAME on|off | lock | daemon
 ```
 
-`pick` replaces `rofi -dmenu`: plain lines or messages on the input, the choice on the output, 1 if cancelled.
+`menu` ends as soon as the window is open, with 0. With `--wait` it ends when the window is closed: 0 if something was picked, 1 if not. The back end may still be working then. 2 if it could not open, for example because the session is locked or there is no such menu.
+
+`pick` replaces `rofi -dmenu`: plain lines or messages on the input, the choice on the output. 0 if something was chosen, 1 if cancelled, 2 if it could not open, which is not the same as nothing chosen.
+
+```bash
+printf '%s\n' HDMI Headphones | wayland-shell pick --placeholder 'Sound Output…' --icon volume
+printf '%s\n' ~/Documents | wayland-shell pick --other 'Use this path' --json
+```
+
+With `--other LABEL` typed text can be chosen too. `--json` prints one line, `{"id":"…"}` for a row, `{"text":"…"}` for typed text and `{"ids":["…"]}` with `--multi`; without it, a row and a text look the same.
 
 ## Not final
 
-`section`, the layout `text`, Markdown in `text`, `refresh` and `lock` are in the types, but the test shell does not do them yet. Notifications and the bar get their messages when they are built; notifications themselves stay on D-Bus, where all programs send them.
+Markdown in `text`, `title`, `refresh` and `lock` are in the types, but the shell does not do them yet. Notifications and the bar get their messages when they are built; notifications themselves stay on D-Bus, where all programs send them.

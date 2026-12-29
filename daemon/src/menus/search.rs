@@ -1,9 +1,9 @@
 //! The launcher
-use super::run::scope;
+use super::run::{context, scope};
 use crate::{history, server::Backend};
 use gtk4::{gio, glib, prelude::*};
 use protocol::*;
-use std::{env, sync::Mutex};
+use std::sync::Mutex;
 
 /// The programs from last time by name, without how often they are used
 static APPS: Mutex<Vec<Row>> = Mutex::new(Vec::new());
@@ -35,15 +35,6 @@ pub fn search(window: &Backend) {
         let Some(app) = gio_unix::DesktopAppInfo::new(&pick.id) else { continue };
         match launch(&app) { Ok(()) => history::started(&pick.id), Err(error) => eprintln!("could not start {}: {error}", pick.id) }
     }
-}
-
-/// Without what is only meant for the shell. The pictures would be loaded by our version of librsvg otherwise
-fn context() -> gio::AppLaunchContext {
-    let context = gio::AppLaunchContext::new();
-    for (name, _) in env::vars_os() {
-        if name == "GDK_PIXBUF_MODULE_FILE" || name.to_string_lossy().starts_with("WAYLAND_SHELL_") { context.unsetenv(name) }
-    }
-    context
 }
 
 fn launch(app: &gio_unix::DesktopAppInfo) -> Result<(), glib::Error> {

@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+# One for each menu that is written by itself: `--no-default-features --features ssh` builds without the others
+[features]
+default = ["power", "ssh", "bluetooth", "wifi"]
+power = []
+ssh = []
+bluetooth = []
+wifi = []
 [dependencies]
 protocol.workspace = true
 serde.workspace = true

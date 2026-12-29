@@ -1,0 +1,110 @@
+//! A page for each thing that a view, a row or a message can do, to look at and for test/check.sh:
+//! `wayland-shell menu pages NAME`. Writes the events it gets to `events` in the runtime directory
+use protocol::*;
+use std::{env, fs::File, io::Write, path::PathBuf, thread, time::Duration};
+
+/// What a page shows first. Lines of JSON as in PROTOCOL.md, `DIR` is where the pictures are
+const PAGES: &[(&str, &str)] = &[
+    ("search", r#"
+{"view": {"id": "main", "placeholder": "Night Light…", "search": "title", "icon": {"name": "night"}}}
+{"rows": [{"id": "off", "title": "Off", "hint": "6500K", "icon": {"name": "all-day"}}, {"id": "warm", "title": "Warmer", "hint": "300K less", "icon": {"name": "candle"}, "keywords": "red"}, {"id": "on", "title": "Evening", "hint": "On", "icon": {"name": "evening"}}]}"#),
+    ("query", r#"
+{"view": {"id": "q1", "input": "query", "placeholder": "Calculate…", "query": "42 ", "icon": {"name": "calculator"}}}
+{"rows": [{"id": "clear", "title": "Another Question", "icon": {"name": "edit"}}, {"id": "next", "title": "Go On", "icon": {"name": "continue"}}]}"#),
+    ("hint", r#"
+{"view": {"id": "main", "input": "query", "placeholder": "Ask a Question…", "hint": "Answers come from the assistant · start with . for a short one", "icon": {"path": "DIR/face.png"}, "busy": false}}
+{"rows": [{"id": "a", "title": "What Is on This Page?", "icon": {"name": "ask"}}, {"id": "b", "title": "Answer the Last Mail", "icon": {"name": "reply"}}]}"#),
+    ("large", r#"
+{"view": {"id": "main", "input": "query", "placeholder": "Ask Again…", "icon": {"name": "calculator"}, "body": {"caption": "distance to the moon", "text": "384 400 km", "detail": "On average, from center to center"}}}
+{"rows": [{"id": "copy", "title": "Copy", "icon": {"name": "copy"}}, {"id": "go", "title": "Continue", "icon": {"name": "continue"}}]}"#),
+    ("middle", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Action…", "icon": {"name": "schedule"}, "body": {"icon": {"name": "schedule"}, "state": "active", "caption": "Schedule", "text": "A brief of the morning with the weather & <all> meetings", "detail": "Every weekday at 07:30 · next in 9 h"}}}
+{"rows": [{"id": "run", "title": "Run Now", "icon": {"name": "run"}}, {"id": "pause", "title": "Pause", "icon": {"name": "pause"}}, {"id": "delete", "title": "Delete", "icon": {"name": "delete"}, "state": ["urgent"]}]}"#),
+    ("long", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Action…", "body": {"icon": {"name": "conversation"}, "state": "urgent", "caption": "Conversation", "text": "LONG", "detail": "Two hours ago"}}}
+{"rows": [{"id": "open", "title": "Open", "icon": {"name": "open"}}, {"id": "copy", "title": "Copy", "icon": {"name": "copy"}}, {"id": "pin", "title": "Pin", "icon": {"name": "pin"}}]}"#),
+    ("text", r#"
+{"view": {"id": "main", "layout": "text", "input": "none", "placeholder": "Radio Doctor", "icon": {"name": "diagnose"}, "body": {"icon": {"name": "info"}, "caption": "Radio doctor", "text": "awdl0: up\nchannel 6\n  scan   ok   12 ms", "mono": true}}}
+{"rows": [{"id": "never", "title": "Never Shown"}]}"#),
+    ("always", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Select Folder…", "icon": {"name": "folder"}, "other": {"id": "path", "label": "Use this path", "when": "always", "icon": {"name": "folder-open"}}}}
+{"rows": [{"id": "docs", "title": "~/Documents", "icon": {"name": "folder"}}, {"id": "pics", "title": "~/Pictures", "icon": {"name": "folder"}}]}"#),
+    ("cards", r#"
+{"view": {"id": "main", "layout": "tiles", "columns": 3, "search": "title", "placeholder": "Room or Brightness…", "icon": {"name": "lights"}, "other": {"id": "level", "label": "Set brightness", "when": "number"}}}
+{"rows": [{"id": "r1", "title": "Living Room", "subtitle": "Relax", "value": "45 %", "icon": {"name": "light-on"}, "state": ["active"]}, {"id": "r2", "title": "Kitchen 10", "subtitle": "Bright", "value": "100 %", "icon": {"name": "light-on"}, "state": ["active"]}, {"id": "r3", "title": "Bedroom", "value": "Off", "icon": {"name": "light-off"}}, {"id": "r4", "title": "Hall", "subtitle": "Two of three on", "value": "10 %", "icon": {"name": "light-on"}, "state": ["busy"]}]}"#),
+    ("set", r#"
+{"view": {"id": "main", "columns": 2, "search": "title", "placeholder": "Device or Action…", "icon": {"name": "bluetooth"}}}
+{"set": [{"id": "mouse", "title": "Mouse", "hint": "Paired", "icon": {"name": "mouse"}, "section": "Devices"}, {"id": "keys", "title": "Keyboard", "hint": "Paired", "icon": {"name": "keyboard"}, "section": "Devices"}, {"id": "buds", "title": "Earbuds", "hint": "Paired", "icon": {"name": "earbuds"}, "section": "Devices"}, {"id": "power", "title": "Power", "hint": "On", "icon": {"name": "switch-on"}, "section": "Switches"}, {"id": "scan", "title": "Scan", "hint": "Off", "icon": {"name": "switch-off"}, "section": "Switches"}]}"#),
+    ("sections", r#"
+{"view": {"id": "main", "layout": "tiles", "columns": 4, "search": "title", "placeholder": "Scene or Light…", "icon": {"name": "lights"}}}
+{"rows": [{"id": "s1", "title": "Relax", "icon": {"name": "scene"}, "section": "Scenes"}, {"id": "s2", "title": "Read", "icon": {"name": "scene"}, "section": "Scenes", "state": ["active"]}, {"id": "l1", "title": "Lamp", "hint": "45 %", "icon": {"name": "light-on"}, "section": "Lights", "state": ["active"]}, {"id": "l2", "title": "Ceiling", "hint": "Off", "icon": {"name": "light-off"}, "section": "Lights"}, {"id": "l3", "title": "Shelf", "hint": "Off", "icon": {"name": "light-off"}, "section": "Lights"}]}"#),
+    ("pictures", r#"
+{"view": {"id": "main", "layout": "tiles", "columns": 3, "width": "wide", "search": "title", "placeholder": "Select a Wallpaper…", "icon": {"name": "pictures"}}}"#),
+    ("states", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Project or Action…", "icon": {"name": "folder"}}}
+{"rows": [{"id": "new", "title": "New Project", "icon": {"name": "add"}, "state": ["quiet"]}, {"id": "p1", "title": "Garden", "hint": "2 h ago", "icon": {"name": "folder"}, "state": ["pinned"]}, {"id": "p2", "title": "A project whose name is so long that it has to be cut before the pin", "hint": "Yesterday", "icon": {"name": "folder"}, "state": ["pinned"]}, {"id": "b1", "title": "Headphones", "hint": "Connecting…", "icon": {"name": "headphones"}, "state": ["busy"]}, {"id": "b2", "title": "Speaker", "hint": "Connected", "icon": {"name": "speaker"}, "state": ["active", "busy"]}, {"id": "v", "title": "Volume", "value": "45 %", "icon": {"name": "volume"}}]}"#),
+    ("tiles", r#"
+{"view": {"id": "main", "layout": "tiles", "columns": 4, "search": "title", "placeholder": "Headphones", "icon": {"name": "headphones"}}}
+{"rows": [{"id": "t1", "title": "Connected", "hint": "Connecting…", "icon": {"name": "connect"}, "state": ["busy"]}, {"id": "t2", "title": "Paired", "hint": "On", "icon": {"name": "link"}, "state": ["active", "pinned"]}, {"id": "t3", "title": "Rename", "icon": {"name": "edit"}, "state": ["quiet"]}, {"id": "t4", "title": "Trusted", "hint": "Off", "icon": {"name": "trusted"}}]}"#),
+    ("danger", r#"
+{"view": {"id": "main", "layout": "tiles", "columns": 3, "search": "title", "placeholder": "Power Menu…", "icon": {"name": "shutdown"}}}
+{"rows": [{"id": "lock", "title": "Lock", "icon": {"name": "lockscreen"}, "state": ["active"]}, {"id": "off", "title": "Shut Down", "icon": {"name": "shutdown"}, "actions": [{"id": "open", "label": "Shut down", "confirm": "Shut down?", "danger": true}]}, {"id": "wake", "title": "Wake Up", "icon": {"name": "evening"}, "actions": [{"id": "open", "label": "Wake", "confirm": "Really?"}]}]}"#),
+    ("keys", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Search Networks…", "icon": {"name": "wifi-4"}}}
+{"rows": [{"id": "home", "title": "Home", "icon": {"name": "wifi-4"}, "hint": "Connected", "state": ["active"], "actions": [{"id": "open", "label": "Connect"}, {"id": "off", "label": "Disconnect", "key": "alt+d"}, {"id": "forget", "label": "Forget", "key": "alt+f", "confirm": "Forget it?", "danger": true}]}, {"id": "cafe", "title": "Café", "icon": {"name": "wifi-2"}}]}"#),
+    ("notes", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Try Something…"}}
+{"rows": [{"id": "good", "title": "Works", "icon": {"name": "check"}}, {"id": "bad", "title": "Fails", "icon": {"name": "failed"}}, {"id": "same", "title": "Says Nothing", "icon": {"name": "note"}}]}"#),
+    ("select", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Late Rows…", "select": "third"}}
+{"rows": [{"id": "first", "title": "First"}, {"id": "second", "title": "Second"}]}"#),
+    ("icons", ""),
+];
+
+fn say(line: &str) {
+    match serde_json::from_str::<ToShell>(line) { Ok(message) => { send(message); } Err(error) => panic!("{error}: {line}") }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let page = args.first().map_or("search", String::as_str);
+    let run = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"));
+    let mut log = File::create(run.join("events")).expect("events");
+    let dir = env::var("PAGES_DIR").unwrap_or_else(|_| run.join("pictures").to_string_lossy().into_owned());
+    let Some((_, lines)) = PAGES.iter().find(|(name, _)| *name == page) else { send(ToShell::Error(Failure { text: format!("There is no page {page}") })); return events().for_each(drop) };
+    let long = (1..=60).map(|i| format!("Sentence {i} of a text that is too long to be seen at once.")).collect::<Vec<_>>().join(" ");
+    for line in lines.lines().filter(|l| !l.is_empty()) { say(&line.replace("DIR", &dir).replace("LONG", &long)) }
+    match page {
+        // First only the names, as from a cache that is not there yet
+        "pictures" => {
+            let mut names: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("wall")).collect();
+            names.sort();
+            send(ToShell::Rows(names.iter().map(|n| Row { state: if n.contains("-3") { vec![State::Active] } else { vec![] }, ..Row::new(n, n.split('.').next().unwrap_or(n)) }).collect()));
+            thread::sleep(Duration::from_millis(400));
+            for name in names.iter().filter(|n| !n.contains("-5")) { send(ToShell::Update(Update { id: name.clone(), image: Some(PathBuf::from(&dir).join(name)), ..Default::default() })); }
+        }
+        "select" => { thread::spawn(|| { thread::sleep(Duration::from_millis(500)); send(ToShell::Rows(vec![Row::new("third", "Third"), Row::new("fourth", "Fourth")])); }); }
+        "icons" => {
+            send(ToShell::View(Box::new(View { id: "main".into(), columns: 3, placeholder: Some("Icon…".into()), ..Default::default() })));
+            let names: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!("../../../daemon/src/icons.json")).expect("icons");
+            send(ToShell::Rows(names.keys().map(|n| Row { icon: Icon::name(n), ..Row::new(n, n) }).collect()));
+        }
+        _ => {}
+    }
+    for event in events() {
+        writeln!(log, "{}", serde_json::to_string(&event).expect("json")).expect("events");
+        let FromShell::Pick(pick) = &event else { continue };
+        match (page, pick.id.as_str()) {
+            ("query", "clear") => say(r#"{"view": {"id": "q1", "input": "query", "placeholder": "Calculate…", "query": ""}}"#),
+            ("query", _) => { say(r#"{"view": {"id": "q2", "parent": "q1", "input": "query", "placeholder": "Go On…", "query": "7 * "}}"#); say(r#"{"row": {"id": "end", "title": "End"}}"#) }
+            // A device that was found, one that is connected and first, and one that is gone
+            ("set", "keys") => say(r#"{"set": [{"id": "buds", "title": "Earbuds", "hint": "Connected", "icon": {"name": "earbuds"}, "section": "Devices", "state": ["active"]}, {"id": "new", "title": "Speaker", "hint": "New", "icon": {"name": "speaker"}, "section": "Devices"}, {"id": "keys", "title": "Keyboard", "hint": "Paired", "icon": {"name": "keyboard"}, "section": "Devices"}, {"id": "power", "title": "Power", "hint": "On", "icon": {"name": "switch-on"}, "section": "Switches"}]}"#),
+            ("set", "power") => say(r#"{"set": [{"id": "buds", "title": "Earbuds", "icon": {"name": "earbuds"}}, {"id": "scan", "title": "Scan", "icon": {"name": "switch-off"}}]}"#),
+            ("select", _) => say(r#"{"view": {"id": "main", "search": "title", "placeholder": "Late Rows…", "select": "first"}}"#),
+            ("notes", "good") => say(r#"{"note": {"text": "Copied"}}"#),
+            ("notes", "bad") => say(r#"{"error": {"text": "Could not connect: it is out of reach"}}"#),
+            ("notes", _) => {}
+            _ => { send(ToShell::Close(Empty {})); }
+        }
+    }
+}

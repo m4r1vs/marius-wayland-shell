@@ -552,6 +552,7 @@ dependencies = [
 name = "menu-bluetooth-demo"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "wayland-shell-protocol",
 ]
 
@@ -784,6 +785,8 @@ checksum = "0d4a1f349e2ec5ca1ec3dcaa1baae4dac542a45b9d7ea1778f88ab1ed96e48c9"
 name = "wayland-shell"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "wayland-shell-protocol",
 ]
 

@@ -1,30 +1,47 @@
 //! The window of all menus. It exists once and shows what the current session sends.
-use crate::{blob::{Blob, Shape}, cell::{AROUND, Cell as RowCell, Images, Kind, HEIGHT, glyph}, server, spring::*, stage::{Rect, Stage}};
+use crate::{blob::{Blob, Shape}, body::Body as Block, canvas::{Canvas, EDGE}, cell::{AROUND, Cell as RowCell, Images, Kind, Look, HEIGHT, glyph}, server::{self, Given}, spring::*, stage::{Rect, Stage}};
 use async_channel::Sender;
 use gtk4::{gdk, glib, graphene, prelude::*};
-use gtk4_layer_shell::{KeyboardMode, Layer as Shell, LayerShell};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer as Shell, LayerShell};
 use protocol::*;
 use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, time::Duration};
 
-const MARGIN: i32 = 60;
 const SEARCH: i32 = 88;
+/// With a hint in it
+const SEARCH_HINT: i32 = 104;
 const PAD: f64 = 12.0;
 const GAP: f64 = 4.0;
 const ROW: f64 = 72.0;
 const WIDE: i32 = 860;
+/// With pictures
+const WIDEST: i32 = 1106;
 /// Opacity of the first frame
 const VISIBLE: f64 = 0.4;
 /// Rows that are visible at once
 const ROWS: f64 = 7.0;
 /// A cell of a grid
 const CELL: f64 = 76.0;
+const TILE: f64 = 178.0;
+const CARD: f64 = 124.0;
+/// The title below the picture of a tile, with the space around both
+const CAPTION: f64 = 46.0;
+/// The heading of a section, and what is between two of them
+const HEAD: f64 = 32.0;
+const APART: f64 = 8.0;
+/// Keys of the selected row
+const FOOTER: i32 = 36;
+const NOTE: Duration = Duration::from_millis(2500);
+/// The row with the text that was typed. No other one can have this name, as JSON has it as an escape at most
+const OTHER: &str = "\u{0}other";
+/// Corners of a row that are also corners of its block
+const CORNERS: [(&str, u8); 4] = [("tl", 1), ("tr", 2), ("bl", 4), ("br", 8)];
 /// How long a window or a new page waits for its first rows
 const PATIENCE: Duration = Duration::from_millis(40);
 
 struct Item { row: Row, title: String, more: String, height: f64, measured: bool, version: u64 }
 
 #[derive(Default)]
-struct Session { id: u64, name: String, to: Option<Sender<FromShell>>, done: bool }
+struct Session { id: u64, name: String, given: Given, to: Option<Sender<FromShell>>, done: bool }
 
 #[derive(Default)]
 struct Saved { query: String, id: Option<String> }
@@ -38,11 +55,25 @@ struct Model {
     index: HashMap<String, usize>,
     shown: Vec<usize>,
     places: Vec<Rect>,
+    corners: Vec<u8>,
+    heads: Vec<(String, Rect)>,
+    /// The sections have headings
+    sections: bool,
+    /// The tiles are pictures
+    pictures: bool,
+    /// The typed text is a row
+    offered: bool,
+    /// Some row has an action with a key
+    keyed: bool,
     cells: HashMap<String, RowCell>,
     spare: Vec<RowCell>,
     selected: Option<String>,
     /// The user has moved the selection, so new rows do not
     moved: bool,
+    /// To select as soon as it is there
+    want: Option<String>,
+    /// Where the selected row was that is gone
+    near: Option<usize>,
     /// The rows are other ones than before, as after typing. Nothing fades or slides until the selection is moved:
     /// the widgets are used again, so the old selection would fade out somewhere further down
     still: bool,
@@ -51,10 +82,16 @@ struct Model {
     /// Drawn once at the start, invisible, so everything is loaded
     quiet: bool,
     width: f64,
+    /// Of the monitor, and what is left of its height for rows
+    monitor: (i32, i32),
+    room: f64,
     marked: HashSet<String>,
     pages: HashMap<String, Saved>,
-    confirm: Option<(String, String)>,
+    /// What is still there is from another session
+    fresh: bool,
+    confirm: Option<(String, Action)>,
     error: Option<String>,
+    note: Option<(String, glib::SourceId)>,
     motion: Motion,
     open: bool,
     /// Nothing is drawn until there are rows or this one is over
@@ -63,6 +100,8 @@ struct Model {
     changing: bool,
     version: u64,
     turn: f64,
+    /// Of the rows that are busy
+    spin: f64,
     pointer: Option<(f64, f64)>,
     asked: i64,
     frames: Vec<(i64, gdk::FrameTimings)>,
@@ -70,18 +109,46 @@ struct Model {
 
 pub struct Picker {
     window: gtk4::Window,
+    canvas: Canvas,
     content: gtk4::Box,
     search: gtk4::Box,
     cookie: Blob,
     sign: gtk4::Label,
+    portrait: gtk4::Image,
     text: gtk4::Text,
+    hint: gtk4::Label,
     status: gtk4::Label,
     note: gtk4::Label,
     panel: gtk4::Box,
+    body: Block,
     stage: Stage,
+    heads: RefCell<Vec<gtk4::Label>>,
+    footer: gtk4::Box,
+    chips: Vec<Chip>,
     ruler: gtk4::Label,
     images: Images,
     model: RefCell<Model>,
+}
+
+/// An action and its key
+struct Chip { root: gtk4::Box, label: gtk4::Label, key: gtk4::Label }
+
+/// `alt+x` as people write it
+fn key_name(key: &str) -> String {
+    let word = |part: &str| match part {
+        "return" => "Enter".into(),
+        part => part.chars().next().map(|c| c.to_uppercase().chain(part.chars().skip(1)).collect()).unwrap_or_default(),
+    };
+    key.split('+').map(word).collect::<Vec<String>>().join("+")
+}
+
+/// `10`, `-3`, `2.5` or `45 %`
+fn number(text: &str) -> bool {
+    let text = text.trim();
+    let text = text.strip_suffix('%').unwrap_or(text).trim_end();
+    let text = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    match text.split_once(['.', ',']) { Some((whole, part)) => digits(whole) && digits(part), None => digits(text) }
 }
 
 /// Every word has to be somewhere. Start of the title, start of a word, inside of it, the rest.
@@ -116,9 +183,16 @@ impl Picker {
         let icon = gtk4::Overlay::builder().child(&cookie).valign(gtk4::Align::Center).build();
         let sign = gtk4::Label::new(None);
         icon.add_overlay(&sign);
+        let portrait = gtk4::Image::builder().visible(false).build();
+        icon.add_overlay(&portrait);
+        icon.set_measure_overlay(&portrait, true);
+        let hint = gtk4::Label::builder().css_classes(["about-text"]).xalign(0.0).ellipsize(gtk4::pango::EllipsizeMode::End).visible(false).build();
+        let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).valign(gtk4::Align::Center).hexpand(true).build();
+        texts.append(&text);
+        texts.append(&hint);
         let status = gtk4::Label::builder().css_classes(["status"]).valign(gtk4::Align::Center).ellipsize(gtk4::pango::EllipsizeMode::End).build();
         let search = gtk4::Box::builder().css_classes(["search"]).spacing(20).height_request(SEARCH).build();
-        for w in [icon.upcast_ref::<gtk4::Widget>(), text.upcast_ref(), status.upcast_ref()] { search.append(w) }
+        for w in [icon.upcast_ref::<gtk4::Widget>(), texts.upcast_ref(), status.upcast_ref()] { search.append(w) }
         let note = gtk4::Label::builder().css_classes(["note"]).wrap(true).xalign(0.0).visible(false).build();
         let stage = Stage::new();
         let ruler = gtk4::Label::builder().css_classes(["title", "long"]).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar)
@@ -126,28 +200,36 @@ impl Picker {
         stage.add(&ruler);
         ruler.set_child_visible(false);
         let panel = gtk4::Box::builder().css_classes(["panel"]).orientation(gtk4::Orientation::Vertical).build();
-        panel.append(&note);
-        panel.append(&stage);
-        let content = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(PAD as i32).halign(gtk4::Align::Center).valign(gtk4::Align::Start)
-            .margin_top(MARGIN).build();
+        let body = Block::new();
+        let footer = gtk4::Box::builder().css_classes(["footer"]).spacing(8).halign(gtk4::Align::End).height_request(FOOTER).visible(false).build();
+        let chips: Vec<Chip> = (0..5).map(|_| {
+            let chip = Chip { root: gtk4::Box::builder().css_classes(["chip"]).spacing(6).valign(gtk4::Align::Center).build(), label: gtk4::Label::new(None), key: gtk4::Label::builder().css_classes(["key"]).build() };
+            chip.root.append(&chip.label);
+            chip.root.append(&chip.key);
+            footer.append(&chip.root);
+            chip
+        }).collect();
+        for w in [note.upcast_ref::<gtk4::Widget>(), body.root.upcast_ref(), stage.upcast_ref(), footer.upcast_ref()] { panel.append(w) }
+        let content = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(PAD as i32).build();
         content.append(&search);
         content.append(&panel);
-        let (width, height) = (WIDE + 2 * MARGIN, MARGIN + SEARCH + 4 * PAD as i32 + (ROWS * (CELL + GAP)) as i32 + 100);
-        let window = gtk4::Window::builder().application(app).css_classes(["picker"]).child(&content).default_width(width).default_height(height).build();
+        // A grid with all of its rows is in the middle, a little above it
+        let canvas = Canvas::new(&content, SEARCH + 4 * PAD as i32 + (ROWS * (CELL + GAP)) as i32 + 40);
+        let window = gtk4::Window::builder().application(app).css_classes(["picker"]).child(&canvas).build();
         window.init_layer_shell();
         window.set_namespace(Some("wayland-shell-picker"));
         window.set_layer(Shell::Overlay);
         window.set_exclusive_zone(-1);
-        window.set_size_request(width, height);
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] { window.set_anchor(edge, true) }
 
         let still = |kind| Spring::new(0.0, kind);
         let model = Model {
-            session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, still: true, wheel: false, quiet: false, width: 0.0, marked: HashSet::new(), pages: HashMap::new(), confirm: None, error: None,
+            session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
+            selected: None, moved: false, want: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, error: None, note: None,
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), last: 0, ticking: false },
-            open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, pointer: None, asked: 0, frames: vec![],
+            open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, pointer: None, asked: 0, frames: vec![],
         };
-        let picker = Rc::new(Self { window, content, search, cookie, sign, text, status, note, panel, stage, ruler, images: Images::default(), model: RefCell::new(model) });
+        let picker = Rc::new(Self { window, canvas, content, search, cookie, sign, portrait, text, hint, status, note, panel, body, stage, heads: RefCell::default(), footer, chips, ruler, images: Images::default(), model: RefCell::new(model) });
         picker.connect();
         // Styles, fonts and the first widgets are loaded now and not when it opens
         gtk4::prelude::WidgetExt::realize(&picker.window);
@@ -185,6 +267,8 @@ impl Picker {
             if this.key(key, state) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
         }));
         this.window.add_controller(keys);
+        // Less room on another monitor
+        this.canvas.connect_resized(glib::clone!(#[weak] this, move || { glib::idle_add_local_once(glib::clone!(#[weak] this, move || if this.model.borrow().open { this.refresh() })); }));
         this.window.connect_realize(glib::clone!(#[weak] this, move |window| {
             let clock = window.surface().expect("surface").frame_clock();
             clock.connect_after_paint(glib::clone!(#[weak] this, move |clock| {
@@ -199,9 +283,9 @@ impl Picker {
     // ---- What the session wants
 
     /// Returns whether the session is open now
-    pub fn open(self: &Rc<Self>, id: u64, name: String, view: Option<View>, to: Sender<FromShell>, asked: i64) {
-        let same = { let m = self.model.borrow(); m.open && !name.is_empty() && m.session.name == name };
-        // The same key again closes it
+    pub fn open(self: &Rc<Self>, id: u64, name: String, given: Given, view: Option<View>, to: Sender<FromShell>, asked: i64) {
+        // The same key again closes it. A menu that is asked for something else begins again
+        let same = { let m = self.model.borrow(); m.open && !name.is_empty() && m.session.name == name && (given == Given::default() || given == m.session.given) };
         if same {
             self.close(Reason::Cancelled);
             let _ = to.try_send(FromShell::Closed(Closed { reason: Reason::Replaced }));
@@ -211,14 +295,16 @@ impl Picker {
         self.loud();
         {
             let mut m = self.model.borrow_mut();
-            m.session = Session { id, name: name.clone(), to: Some(to.clone()), done: false };
+            m.session = Session { id, name: name.clone(), given, to: Some(to.clone()), done: false };
             m.pages.clear();
+            m.fresh = true;
             m.frames.clear();
             m.asked = asked;
             m.pointer = None;
             m.error = None;
+            if let Some((_, timer)) = m.note.take() { timer.remove() }
         }
-        let _ = to.try_send(FromShell::Opened(Opened { v: VERSION, features: ["list", "grid", "tiles", "prompt", "secret", "multi"].map(String::from).to_vec() }));
+        let _ = to.try_send(FromShell::Opened(Opened { v: VERSION, features: FEATURES.map(String::from).to_vec() }));
         self.page(view.unwrap_or_default(), true);
         server::menu_is(Some(&name));
     }
@@ -226,7 +312,7 @@ impl Picker {
     /// Shows these rows once, almost transparent and without input. Fonts, icons and shaders are loaded then
     pub fn warm(self: &Rc<Self>, rows: Vec<Row>) {
         { let mut m = self.model.borrow_mut(); if m.open || !m.session.done { return } m.session = Session { id: u64::MAX, ..Default::default() }; m.quiet = true; }
-        self.page(View { id: "warm".into(), ..Default::default() }, true);
+        self.page(View { id: "warm".into(), actions: vec![Action { key: Some("alt+x".into()), ..Action::new("warm", "Warm") }], ..Default::default() }, true);
         self.rows(rows);
         let (this, frames) = (self, std::cell::Cell::new(0));
         self.window.add_tick_callback(glib::clone!(#[weak] this, #[upgrade_or] glib::ControlFlow::Break, move |window, _| {
@@ -243,7 +329,7 @@ impl Picker {
     fn loud(&self) {
         if !std::mem::replace(&mut self.model.borrow_mut().quiet, false) { return }
         self.model.borrow_mut().open = false;
-        if let Some(surface) = self.window.surface() { surface.set_input_region(None) }
+        self.canvas.set_quiet(false);
     }
 
     pub fn message(self: &Rc<Self>, id: u64, message: ToShell) {
@@ -260,9 +346,13 @@ impl Picker {
                 { let mut m = self.model.borrow_mut(); let next = m.neighbour(&ids); m.items.retain(|i| !ids.contains(&i.row.id)); m.reindex(); if next.is_some() { m.selected = next } }
                 self.refresh();
             }
+            ToShell::Set(rows) => { self.model.borrow_mut().set(rows); self.ready() }
             ToShell::Clear(_) => self.model.borrow_mut().empty(),
             ToShell::Done(_) => { self.model.borrow_mut().view.busy = false; self.ready() }
-            ToShell::Error(error) => { { let mut m = self.model.borrow_mut(); m.error = Some(error.text); m.view.busy = false; } self.ready() }
+            // An empty one only takes the last one away
+            ToShell::Error(error) if error.text.is_empty() => { self.model.borrow_mut().error = None; self.refresh() }
+            ToShell::Error(error) => { self.forget_note(); { let mut m = self.model.borrow_mut(); m.error = Some(error.text); m.view.busy = false; } self.ready() }
+            ToShell::Note(note) => self.tell_user(note.text),
             ToShell::Close(_) => self.close(Reason::Picked),
         }
     }
@@ -272,28 +362,51 @@ impl Picker {
         match error { Some(text) => self.message(id, ToShell::Error(Failure { text })), None => self.close(Reason::Cancelled) }
     }
 
-    fn page(self: &Rc<Self>, view: View, new: bool) {
+    /// Says that something worked, for a moment
+    fn tell_user(self: &Rc<Self>, text: String) {
+        self.forget_note();
+        let this = self;
+        let timer = glib::timeout_add_local_once(NOTE, glib::clone!(#[weak] this, move || { this.model.borrow_mut().note = None; this.refresh() }));
+        { let mut m = self.model.borrow_mut(); m.error = None; m.note = Some((text, timer)); }
+        self.ready();
+    }
+    /// Returns whether there was one
+    fn forget_note(&self) -> bool { let note = self.model.borrow_mut().note.take(); note.map(|(_, timer)| timer.remove()).is_some() }
+
+    fn page(self: &Rc<Self>, mut view: View, new: bool) {
+        let mut query = view.query.take();
         if new {
-            let query = {
+            self.forget_note();
+            let saved = {
                 let mut m = self.model.borrow_mut();
                 let old = Saved { query: self.text.text().into(), id: m.selected.take() };
                 let left = m.view.id.clone();
-                m.pages.insert(left, old);
+                if !std::mem::take(&mut m.fresh) { m.pages.insert(left, old); }
                 m.empty();
                 m.marked.clear();
                 m.error = None;
                 let saved = m.pages.remove(&view.id).unwrap_or_default();
-                m.selected = view.select.clone().or(saved.id);
-                m.moved = m.selected.is_some();
+                m.want = saved.id;
+                m.moved = false;
                 m.motion.scroll.jump(0.0);
-                m.still = true;
-                m.changing = true;
                 saved.query
             };
+            query = query.or(Some(saved));
+        }
+        if let Some(query) = query.filter(|query| new || *query != self.text.text()) {
+            {
+                let mut m = self.model.borrow_mut();
+                // Who has sent it knows it
+                if let Some(timer) = m.query_sent.take() { timer.remove() }
+                m.still = true;
+                m.changing = true;
+                if !new { m.moved = false; m.motion.scroll.target = 0.0 }
+            }
             self.text.set_text(&query);
             self.text.set_position(-1);
             self.model.borrow_mut().changing = false;
-        } else if let Some(id) = &view.select { self.model.borrow_mut().selected = Some(id.clone()) }
+        }
+        if view.select.is_some() { self.model.borrow_mut().want.clone_from(&view.select) }
         let secret = view.input == Input::Secret;
         self.text.set_visibility(!secret);
         self.text.set_input_purpose(if secret { gtk4::InputPurpose::Password } else { gtk4::InputPurpose::FreeForm });
@@ -335,7 +448,7 @@ impl Picker {
         self.window.set_keyboard_mode(if quiet { KeyboardMode::None } else { KeyboardMode::Exclusive });
         self.moving();
         self.window.present();
-        if quiet { if let Some(surface) = self.window.surface() { surface.set_input_region(Some(&gtk4::cairo::Region::create())) } return }
+        if quiet { return self.canvas.set_quiet(true) }
         self.text.grab_focus();
         // Selects all text, which would be typed over
         self.text.set_position(-1);
@@ -361,7 +474,7 @@ impl Picker {
                     this.send_query();
                 })));
             }
-            if m.view.input == Input::Filter { m.moved = false; m.selected = None; m.motion.scroll.target = 0.0 }
+            if m.view.input == Input::Filter { m.moved = false; m.want = None; m.selected = None; m.motion.scroll.target = 0.0 }
         }
         self.refresh();
     }
@@ -376,9 +489,11 @@ impl Picker {
         let ctrl = mods == gdk::ModifierType::CONTROL_MASK;
         let vi = ctrl || mods == gdk::ModifierType::ALT_MASK;
         let (columns, own) = { let m = self.model.borrow(); (m.columns() as i64, m.actions().iter().position(|a| a.key.as_deref().is_some_and(|k| is_key(k, key, mods)))) };
+        if self.forget_note() { self.refresh() }
         if let Some(action) = own { self.act(action); return true }
         match key {
             Key::Escape => self.close(Reason::Cancelled),
+            Key::Return | Key::KP_Enter if ctrl && { let m = self.model.borrow(); m.offered && m.view.other.as_ref().is_some_and(|o| o.when == When::Always) } => self.run(0, true),
             Key::Return | Key::KP_Enter => self.enter(),
             Key::Down => self.step(columns),
             Key::Up => self.step(-columns),
@@ -396,7 +511,7 @@ impl Picker {
             Key::Left if columns > 1 => self.step(-1),
             Key::Tab => {
                 let mut m = self.model.borrow_mut();
-                if let (true, Some(id)) = (m.view.multi, m.selected.clone()) {
+                if let (true, Some(id)) = (m.view.multi, m.selected.clone().filter(|id| id != OTHER)) {
                     if !m.marked.remove(&id) { m.marked.insert(id.clone()); }
                     m.version += 1;
                     let (v, i) = (m.version, m.index.get(&id).copied());
@@ -419,24 +534,29 @@ impl Picker {
         if !matches!(input, Input::Text | Input::Secret) { return self.act(0) }
         let text = self.text.text().to_string();
         if input == Input::Secret { self.model.borrow_mut().changing = true; self.text.set_text(""); self.model.borrow_mut().changing = false }
+        // A new try, so what went wrong before is over
+        if self.model.borrow_mut().error.take().is_some() { self.refresh() }
         self.tell(FromShell::Submit(Text { view, text }));
     }
 
-    fn act(self: &Rc<Self>, number: usize) {
+    fn act(self: &Rc<Self>, number: usize) { self.run(number, false) }
+    /// `other`: what was typed instead of the selected row
+    fn run(self: &Rc<Self>, number: usize, other: bool) {
         let query = self.text.text().to_string();
         let pick = {
             let mut m = self.model.borrow_mut();
-            let (id, action) = match (&m.selected, m.shown.is_empty(), &m.view.other) {
-                (Some(id), false, _) => (id.clone(), m.actions().get(number).cloned()),
-                (_, true, Some(other)) if number == 0 && !query.is_empty() => (String::new(), Some(other.clone())),
+            let (id, action) = match (&m.selected, &m.view.other) {
+                (selected, Some(o)) if (other || m.shown.is_empty() || selected.as_deref() == Some(OTHER)) && number == 0 && !query.is_empty() => (String::new(), Some(typed_action(o))),
+                (Some(id), _) if !m.shown.is_empty() => (id.clone(), m.actions().get(number).cloned()),
                 _ => return,
             };
             let Some(action) = action else { return };
-            if m.index.get(&id).is_some_and(|&i| m.items[i].row.state.contains(&State::Disabled)) { return }
-            let sure = Some((id.clone(), action.id.clone()));
-            if action.confirm.is_some() && m.confirm != sure { m.confirm = sure; None }
+            if m.index.get(&id).is_some_and(|&i| m.items[i].row.state.iter().any(|s| matches!(s, State::Disabled | State::Busy))) { return }
+            let sure = m.confirm.as_ref().is_some_and(|(row, asked)| *row == id && asked.id == action.id);
+            if action.confirm.is_some() && !sure { m.confirm = Some((id, action)); None }
             else {
                 m.confirm = None;
+                m.error = None;
                 let ids = if m.view.multi { m.items.iter().map(|i| &i.row.id).filter(|i| m.marked.contains(*i)).cloned().collect() } else { vec![] };
                 Some(Pick { view: m.view.id.clone(), id, ids, action: action.id, query })
             }
@@ -451,14 +571,30 @@ impl Picker {
             let n = m.shown.len() as i64;
             if n == 0 { return }
             let at = m.position().unwrap_or(0) as i64;
+            if by.abs() > 1 && !m.heads.is_empty() { drop(m); return self.line(at as usize, by > 0) }
             // Single steps go around, larger ones stop at the end
             if by.abs() == 1 || by.abs() == m.columns() as i64 && !(0..n).contains(&(at + by)) { (at + by).rem_euclid(n) } else { (at + by).clamp(0, n - 1) }
         };
         self.select(to as usize);
     }
 
+    /// One line up or down where not all of them are full, because of sections
+    fn line(self: &Rc<Self>, at: usize, down: bool) {
+        let to = {
+            let m = self.model.borrow();
+            let Some(from) = m.places.get(at).copied() else { return };
+            // Around at the ends, as everywhere
+            let (top, bottom) = (m.places.first().map_or(0.0, |r| r.y), m.places.last().map_or(0.0, |r| r.y));
+            let y = if down { m.places.iter().map(|r| r.y).find(|y| *y > from.y).unwrap_or(top) } else { m.places.iter().rev().map(|r| r.y).find(|y| *y < from.y).unwrap_or(bottom) };
+            let off = |p: &usize| (m.places[*p].x - from.x).abs() as i64;
+            (0..m.places.len()).filter(|&p| m.places[p].y == y).min_by_key(off).unwrap_or(at)
+        };
+        self.select(to);
+    }
+
     /// Moves by as much as is visible, in the same column. Rows can have different heights
     fn leaf(self: &Rc<Self>, down: bool) {
+        if self.body.leaf(down) { return }
         let to = {
             let m = self.model.borrow();
             let Some(at) = m.position() else { return };
@@ -476,7 +612,7 @@ impl Picker {
             let id = m.items[i].row.id.clone();
             let before = m.position();
             if m.selected.as_ref() == Some(&id) && m.confirm.is_none() { return }
-            (m.selected, m.moved, m.confirm, m.wheel) = (Some(id), true, None, false);
+            (m.selected, m.moved, m.want, m.confirm, m.wheel) = (Some(id), true, None, None, false);
             m.still = false;
             for cell in m.cells.values() { cell.root.remove_css_class("still") }
             m.follow();
@@ -529,43 +665,109 @@ impl Picker {
         let m = self.model.borrow();
         let v = &m.view;
         self.text.set_placeholder_text(v.placeholder.as_deref().or(Some("Search…")));
-        let icon = v.icon.as_ref().and_then(|i| i.name.as_deref().map(glyph).or(i.text.as_deref()));
-        self.sign.set_text(icon.unwrap_or("󰍉"));
+        let hint = v.hint.as_deref().filter(|t| !t.is_empty());
+        self.hint.set_visible(hint.is_some());
+        self.hint.set_text(hint.unwrap_or_default());
+        self.search.set_height_request(if hint.is_some() { SEARCH_HINT } else { SEARCH });
+        self.sign_is(v.icon.as_ref(), v.busy, hint.is_some());
         for (class, on) in [("secondary", v.accent == Accent::Secondary), ("tertiary", v.accent == Accent::Tertiary), ("off", v.accent == Accent::Off)] {
             for w in [self.search.upcast_ref::<gtk4::Widget>(), self.panel.upcast_ref()] { if on { w.add_css_class(class) } else { w.remove_css_class(class) } }
         }
         if m.grid() { self.panel.add_css_class("grid") } else { self.panel.remove_css_class("grid") }
-        let confirm = m.confirm.as_ref().and_then(|(_, action)| m.actions().iter().find(|a| a.id == *action)?.confirm.clone());
-        if confirm.is_some() { self.status.add_css_class("confirm") } else { self.status.remove_css_class("confirm") }
+        let asked = m.confirm.as_ref().map(|(_, action)| action);
+        let confirm = asked.and_then(|action| action.confirm.clone());
+        self.status.set_css_classes(match asked { Some(action) if action.danger => &["status", "confirm", "danger"], Some(_) => &["status", "confirm"], None => &["status"] });
         // Only what the menu itself finds worth saying. Not how many rows there are
         self.status.set_text(&confirm.or(v.status.clone()).unwrap_or_default());
         let other = v.other.as_ref().filter(|_| m.shown.is_empty() && !self.text.text().is_empty()).map(|a| a.label.as_str());
-        let empty = v.empty.as_deref().filter(|_| m.items.is_empty() && !v.busy);
-        let note = m.error.as_deref().or(v.text.as_deref()).or(other).or(empty);
+        let empty = v.empty.as_deref().filter(|_| !v.busy && m.items.iter().all(|i| i.row.id == OTHER));
+        let good = m.note.as_ref().map(|(text, _)| format!("{}  {text}", glyph("check")));
+        let note = m.error.as_deref().or(good.as_deref()).or(v.text.as_deref().filter(|_| v.body.is_none())).or(other).or(empty);
         self.note.set_visible(note.is_some());
         self.note.set_text(note.unwrap_or_default());
-        if m.error.is_some() { self.note.add_css_class("error") } else { self.note.remove_css_class("error") }
-        self.panel.set_visible(!m.shown.is_empty() || note.is_some() || m.motion.height.value > 1.0);
+        self.note.set_css_classes(if m.error.is_some() { &["note", "error"] } else if good.is_some() { &["note", "good"] } else { &["note"] });
+        self.body.show(v.body.as_ref());
+        // Its corners go on in those of what is above
+        if note.is_some() || v.body.is_some() { self.stage.add_css_class("under") } else { self.stage.remove_css_class("under") }
+        if m.shown.is_empty() { self.body.root.add_css_class("alone") } else { self.body.root.remove_css_class("alone") }
+        self.footer.set_visible(m.keyed && !m.shown.is_empty());
+        if m.keyed {
+            let actions = if m.shown.is_empty() { vec![] } else { m.actions() };
+            let mut keyed = actions.iter().filter(|a| a.key.is_some());
+            for chip in &self.chips {
+                let action = keyed.next();
+                chip.root.set_visible(action.is_some());
+                let Some(action) = action else { continue };
+                chip.label.set_text(&action.label);
+                chip.key.set_text(&key_name(action.key.as_deref().unwrap_or_default()));
+                let asks = asked.is_some_and(|a| a.id == action.id);
+                chip.root.set_css_classes(match (action.danger, asks) { (true, true) => &["chip", "danger", "asks"], (true, false) => &["chip", "danger"], (false, true) => &["chip", "asks"], _ => &["chip"] });
+            }
+        }
+        self.panel.set_visible(!m.shown.is_empty() || note.is_some() || v.body.is_some() || m.motion.height.value > 1.0);
         drop(m);
         let turn = self.model.borrow().turn;
         self.cookie.set_shape(Shape { lobes: 9, size: 64.0, depth: 0.06, turn }, true);
     }
 
+    /// The icon of the field. A picture is there without a shape around it, only while the page is busy that turns behind it
+    fn sign_is(&self, icon: Option<&Icon>, busy: bool, high: bool) {
+        let picture = icon.filter(|i| i.path.is_some() || i.app.is_some());
+        self.sign.set_text(if picture.is_some() { "" } else { icon.and_then(|i| i.name.as_deref().map(glyph).or(i.text.as_deref())).unwrap_or("󰍉") });
+        self.cookie.set_opacity(if picture.is_none() || busy { 1.0 } else { 0.0 });
+        self.portrait.set_visible(picture.is_some());
+        let Some(icon) = picture else { return };
+        let size = match (busy, icon.path.is_some()) { (true, _) => 48, (_, false) => 56, _ if high => SEARCH_HINT - 16, _ => SEARCH - 16 };
+        self.portrait.set_pixel_size(size);
+        // Not again for each key that is typed
+        let name = icon.path.as_ref().map_or_else(|| icon.app.clone().unwrap_or_default(), |p| p.to_string_lossy().into_owned());
+        if self.portrait.widget_name() == name { return }
+        self.portrait.set_widget_name(&name);
+        match &icon.path { Some(path) => self.portrait.set_from_file(Some(path)), None => self.portrait.set_icon_name(Some(&name)) }
+    }
+
+    /// Above and below the rows in the panel
+    fn others(&self, inside: i32) -> i32 {
+        let note = if self.note.get_visible() { self.note.measure(gtk4::Orientation::Vertical, inside).1 } else { 0 };
+        let footer = if self.footer.get_visible() { FOOTER } else { 0 };
+        note + footer + self.body.height(inside, self.canvas.size().1 * 2 / 5)
+    }
+
     /// After any change of rows, view or text
     fn refresh(self: &Rc<Self>) {
         if self.model.borrow().hold.is_some() { return }
-        let query = self.text.text().trim().to_lowercase();
+        let typed = self.text.text();
+        let query = typed.trim().to_lowercase();
         {
             let mut guard = self.model.borrow_mut();
             let m = &mut *guard;
+            m.monitor = self.canvas.size();
+            m.look();
+            m.offer(typed.trim());
             let words: Vec<&str> = if m.view.input == Input::Filter { query.split_whitespace().collect() } else { vec![] };
             let full = m.items.iter().any(|item| item.row.weight > 0.0).then_some(query.as_str());
-            let mut found: Vec<(i32, usize)> = m.items.iter().enumerate().filter_map(|(i, item)| Some((score(item, &words, full)?, i))).collect();
+            let rows = m.view.layout != Layout::Text;
+            let mut found: Vec<(i32, usize)> = m.items.iter().enumerate().filter(|(_, item)| rows && item.row.id != OTHER).filter_map(|(i, item)| Some((score(item, &words, full)?, i))).collect();
             if !words.is_empty() && m.view.sort == Sort::Match { found.sort_by_key(|(score, _)| -score) }
+            m.sections = words.is_empty() || m.view.sort != Sort::Match;
             m.shown = found.into_iter().map(|(_, i)| i).collect();
-            let known = m.selected.as_ref().and_then(|id| m.index.get(id)).is_some_and(|i| m.shown.contains(i));
-            if !known || !m.moved { m.selected = m.shown.first().map(|&i| m.items[i].row.id.clone()) }
+            if m.offered && rows {
+                let i = m.index[OTHER];
+                if m.view.other.as_ref().is_some_and(|o| o.when == When::Number) { m.shown.insert(0, i) } else { m.shown.push(i) }
+            }
+            let there = |id: &String| m.index.get(id).is_some_and(|i| m.shown.contains(i));
+            if m.want.as_ref().is_some_and(there) { m.selected = m.want.take(); m.moved = true }
+            let known = m.selected.as_ref().is_some_and(there);
+            let near = m.near.take().filter(|_| !known && !m.shown.is_empty()).map(|p| p.min(m.shown.len() - 1));
+            if !known || !m.moved { m.selected = m.shown.get(near.unwrap_or(0)).map(|&i| m.items[i].row.id.clone()) }
+        }
+        self.head();
+        {
+            let mut guard = self.model.borrow_mut();
+            let m = &mut *guard;
             let (width, inside) = m.wide();
+            let field = if self.hint.get_visible() { SEARCH_HINT } else { SEARCH };
+            m.room = (m.monitor.1 - self.canvas.top(m.monitor.1) - field - if m.grid() { 4 } else { 3 } * PAD as i32 - self.others(inside as i32) - EDGE) as f64;
             self.content.set_width_request(width);
             m.width = inside;
             m.wheel = false;
@@ -574,7 +776,6 @@ impl Picker {
             self.settle(m);
             m.motion.height.target = m.places.last().map_or(0.0, |r| r.y + r.h).min(m.tall());
         }
-        self.head();
         self.moving();
     }
 
@@ -638,6 +839,11 @@ impl Picker {
                     this.cookie.set_shape(Shape { lobes: 9, size: 64.0, depth: 0.09, turn: m.turn }, false);
                     going = true;
                 }
+                if m.open && animated() && m.cells.values().any(|c| c.busy) {
+                    m.spin += dt * 2.4;
+                    for cell in m.cells.values().filter(|c| c.busy) { cell.turn(m.spin) }
+                    going = true;
+                }
                 m.motion.ticking = going;
                 going
             };
@@ -651,18 +857,18 @@ impl Picker {
         let m = &mut *guard;
         self.settle(m);
         let (scroll, height) = (m.motion.scroll.value, m.motion.height.value.max(0.0));
-        let kind = match m.view.layout { Layout::Tiles => Kind::Tile, Layout::Grid => Kind::Grid, _ => Kind::Row };
         // What is visible now or will be, and a row more on each side
         let (top, bottom) = (scroll.min(m.motion.scroll.target) - ROW, scroll.max(m.motion.scroll.target) + m.motion.height.target.max(height) + ROW);
         let first = m.places.partition_point(|r| r.y + r.h < top);
         let wanted: Vec<usize> = (first..m.places.len()).take_while(|&p| m.places[p].y < bottom).collect();
-        let ids: HashSet<&str> = wanted.iter().map(|&p| m.items[m.shown[p]].row.id.as_str()).collect();
-        let gone: Vec<String> = m.cells.iter().filter(|(id, c)| !ids.contains(id.as_str()) || c.kind != kind).map(|(id, _)| id.clone()).collect();
+        let ids: HashMap<&str, Kind> = wanted.iter().map(|&p| (m.items[m.shown[p]].row.id.as_str(), m.kind(m.shown[p]))).collect();
+        let gone: Vec<String> = m.cells.iter().filter(|(id, c)| ids.get(id.as_str()) != Some(&c.kind)).map(|(id, _)| id.clone()).collect();
         for id in gone { let cell = m.cells.remove(&id).expect("cell"); cell.root.set_visible(false); m.spare.push(cell) }
-        let (columns, all) = (m.columns(), m.places.len());
+        let look = Look { lines: m.view.lines, below: m.columns() > 1, marked: false, picture: m.picture() };
+        let danger = m.confirm.as_ref().is_some_and(|(_, action)| action.danger);
         let mut places = Vec::with_capacity(wanted.len());
         for p in wanted {
-            let (item, at) = (&m.items[m.shown[p]], m.places[p]);
+            let (item, at, kind) = (&m.items[m.shown[p]], m.places[p], m.kind(m.shown[p]));
             let id = &item.row.id;
             let on = m.selected.as_ref() == Some(id);
             let fresh = !m.cells.contains_key(id);
@@ -683,12 +889,19 @@ impl Picker {
                 for (s, d) in cell.off.iter_mut().zip([cell.at.x - at.x, cell.at.y - at.y]) { let v = (s.value + d).clamp(-ROW, ROW); s.value = v; s.target = 0.0 }
             }
             cell.at = at;
-            if fresh || cell.version != item.version { cell.version = item.version; cell.bind(&item.row, m.view.lines, columns > 1, m.marked.contains(id), &self.images) }
+            if fresh || cell.version != item.version { cell.version = item.version; cell.bind(&item.row, Look { marked: m.marked.contains(id), ..look }, &self.images) }
             if fresh || cell.root.has_css_class("selected") != on { cell.select(on, !fresh && !m.still) }
-            for (class, on) in [("tl", p == 0), ("tr", p + 1 == columns.min(all)), ("bl", p == (all - 1) / columns * columns), ("br", p + 1 == all)] {
+            for (class, on) in CORNERS.map(|(class, bit)| (class, m.corners[p] & bit != 0)).into_iter().chain([("asks", on && danger)]) {
                 if cell.root.has_css_class(class) != on { if on { cell.root.add_css_class(class) } else { cell.root.remove_css_class(class) } }
             }
             places.push((cell.root.clone().upcast(), Rect { x: at.x + cell.off[0].value, y: at.y + cell.off[1].value, ..at }));
+        }
+        let mut labels = self.heads.borrow_mut();
+        let heads: Vec<_> = m.heads.iter().filter(|(_, r)| r.y + r.h > top && r.y < bottom).collect();
+        while labels.len() < heads.len() { let l = gtk4::Label::builder().css_classes(["heading"]).xalign(0.0).ellipsize(gtk4::pango::EllipsizeMode::End).build(); self.stage.add(&l); labels.push(l) }
+        for (n, label) in labels.iter().enumerate() {
+            label.set_visible(n < heads.len());
+            if let Some((text, at)) = heads.get(n) { label.set_text(text); places.push((label.clone().upcast(), *at)) }
         }
         self.stage.place(scroll, places);
         self.stage.resize(m.wide().1 as i32, height.round() as i32);
@@ -700,9 +913,12 @@ impl Picker {
             m.index.clear();
             m.shown.clear();
             m.places.clear();
+            m.heads.clear();
             m.selected = None;
+            m.want = None;
             let cells: Vec<RowCell> = m.cells.drain().map(|(_, c)| c).collect();
-            for cell in cells { cell.root.set_visible(false); cell.bind(&Row::default(), 1, false, false, &self.images); m.spare.push(cell) }
+            for mut cell in cells { cell.root.set_visible(false); cell.bind(&Row::default(), Look { lines: 1, ..Default::default() }, &self.images); m.spare.push(cell) }
+            for label in labels.iter() { label.set_text(""); label.set_visible(false) }
             // Enough of each kind for the next window
             let mut kept = HashMap::new();
             m.spare.retain(|c| { let n = kept.entry(c.kind).or_insert(0); *n += 1; *n <= if c.kind == Kind::Grid { 100 } else { 24 } });
@@ -710,8 +926,8 @@ impl Picker {
             self.images.clear();
         }
         let ends = hide.then(|| m.motion.fade.jump(0.0));
-        drop(guard);
-        if ends.is_some() { self.stage.place(0.0, vec![]); self.text.set_text(""); self.model.borrow_mut().changing = false; self.window.set_visible(false) }
+        drop((guard, labels));
+        if ends.is_some() { self.body.show(None); self.stage.place(0.0, vec![]); self.text.set_text(""); self.model.borrow_mut().changing = false; self.window.set_visible(false) }
     }
 
     /// Times since the request came in, of the frames that the compositor says it has shown
@@ -739,23 +955,79 @@ fn is_key(name: &str, key: gdk::Key, mods: gdk::ModifierType) -> bool {
     mods == want && key.to_lower().name().is_some_and(|n| n.eq_ignore_ascii_case(last))
 }
 
+/// What Enter does with text that is no row
+fn typed_action(other: &Other) -> Action { Action { confirm: other.confirm.clone(), danger: other.danger, ..Action::new(&other.id, &other.label) } }
+
 impl Model {
     fn columns(&self) -> usize { match self.view.layout { Layout::Grid if self.view.columns == 0 => 10, _ if self.view.columns > 0 => self.view.columns.into(), _ => 1 } }
 
     fn put(&mut self, row: Row) {
         self.version += 1;
         let lower = |t: &Option<String>| t.as_deref().unwrap_or_default().to_lowercase();
-        let item = Item { title: row.title.to_lowercase(), more: format!("{} {} {}", lower(&row.subtitle), lower(&row.hint), lower(&row.keywords)), height: 0.0, measured: false, version: self.version, row };
+        let more = if self.view.search == Search::Title { lower(&row.keywords) } else { format!("{} {} {}", lower(&row.subtitle), lower(&row.hint), lower(&row.keywords)) };
+        let item = Item { title: row.title.to_lowercase(), more, height: 0.0, measured: false, version: self.version, row };
         match self.index.get(&item.row.id) {
             Some(&i) => self.items[i] = item,
             None => { self.index.insert(item.row.id.clone(), self.items.len()); self.items.push(item) }
         }
     }
     /// `shown` and `places` are about the items, and a frame can come before there are new ones
-    fn empty(&mut self) { self.items.clear(); self.index.clear(); self.shown.clear(); self.places.clear() }
+    fn empty(&mut self) { self.items.clear(); self.index.clear(); self.shown.clear(); self.places.clear(); self.corners.clear(); self.heads.clear() }
+
+    /// Exactly these, in this order. What did not change is not drawn again
+    fn set(&mut self, rows: Vec<Row>) {
+        let at = self.position();
+        let mut old: HashMap<String, Item> = std::mem::take(&mut self.items).into_iter().map(|i| (i.row.id.clone(), i)).collect();
+        self.index.clear();
+        let other = old.remove(OTHER).map(|i| i.row);
+        for row in rows.into_iter().chain(other) {
+            match old.remove(&row.id).filter(|item| item.row == row) {
+                Some(item) if !self.index.contains_key(&item.row.id) => { self.index.insert(item.row.id.clone(), self.items.len()); self.items.push(item) }
+                _ => self.put(row),
+            }
+        }
+        // A frame can come before `refresh`
+        (self.shown, self.places, self.corners) = (vec![], vec![], vec![]);
+        self.heads.clear();
+        self.marked.retain(|id| self.index.contains_key(id));
+        // The selection stays where it is, by name or else by place
+        if let Some(at) = at { self.moved = true; self.near = Some(at) }
+    }
+
+    /// What depends on all rows
+    fn look(&mut self) {
+        let pictures = self.view.layout == Layout::Tiles && (self.view.width == Width::Wide || self.items.iter().any(|i| i.row.image.is_some()));
+        if std::mem::replace(&mut self.pictures, pictures) != pictures { for i in &mut self.items { i.height = 0.0 } }
+        let keyed = |actions: &[Action]| actions.iter().any(|a| a.key.is_some());
+        self.keyed = keyed(&self.view.actions) || self.items.iter().any(|i| keyed(&i.row.actions));
+    }
+
+    /// The typed text as a row, if the view wants that
+    fn offer(&mut self, typed: &str) {
+        let other = self.view.other.as_ref().filter(|o| !typed.is_empty() && match o.when { When::Nomatch => false, When::Always => true, When::Number => number(typed) });
+        self.offered = other.is_some();
+        let Some(other) = other else { return };
+        let mut row = Row { hint: Some(other.label.clone()), icon: other.icon.clone().or(Icon::name("edit")), ..Row::new(OTHER, typed) };
+        // Among cards it is one too
+        if self.view.layout == Layout::Tiles && !self.pictures && self.items.iter().any(|i| i.row.value.is_some() && i.row.id != OTHER) { (row.title, row.value) = (other.label.clone(), Some(typed.into())) }
+        if self.index.get(OTHER).is_none_or(|&i| self.items[i].row != row) { self.put(row) }
+    }
+
+    fn kind(&self, item: usize) -> Kind {
+        match self.view.layout {
+            Layout::Tiles if self.pictures => Kind::Picture,
+            Layout::Tiles if self.items[item].row.value.is_some() => Kind::Card,
+            Layout::Tiles => Kind::Tile,
+            Layout::Grid => Kind::Grid,
+            _ => Kind::Row,
+        }
+    }
+    /// The size of the picture of a tile
+    fn picture(&self) -> (i32, i32) { let w = self.cell_width() - 2.0 * AROUND as f64; (w as i32, (w * 9.0 / 16.0).round() as i32) }
     fn reindex(&mut self) { self.index = self.items.iter().enumerate().map(|(i, item)| (item.row.id.clone(), i)).collect() }
 
     fn actions(&self) -> Vec<Action> {
+        if let (Some(OTHER), Some(other)) = (self.selected.as_deref(), &self.view.other) { return vec![typed_action(other)] }
         let row = self.selected.as_ref().and_then(|id| self.index.get(id)).map(|&i| &self.items[i].row.actions).filter(|a| !a.is_empty());
         let all = row.unwrap_or(&self.view.actions);
         if all.is_empty() { vec![Action::new("open", "Open")] } else { all.clone() }
@@ -775,17 +1047,38 @@ impl Model {
     fn lay_out(&mut self) {
         let (columns, w) = (self.columns(), self.cell_width());
         let lines = self.view.lines;
-        let (mut y, mut places) = (0.0, Vec::with_capacity(self.shown.len()));
-        for group in self.shown.chunks(columns) {
+        let (mut y, all) = (0.0, self.shown.len());
+        let (mut places, mut corners, mut heads) = (Vec::with_capacity(all), vec![0; all], vec![]);
+        let picture = self.picture().1 as f64 + CAPTION;
+        let mut p = 0;
+        while p < all {
+            let section = |p: usize| self.items[self.shown[p]].row.section.as_deref().filter(|s| self.sections && !s.is_empty());
+            let here = section(p);
+            // A block of its own
+            let first = p == 0 || section(p - 1) != here;
+            let end = (p + 1..(p + columns).min(all)).find(|&q| section(q) != here).unwrap_or((p + columns).min(all));
+            let last = end == all || section(end) != here;
+            if first {
+                if p > 0 { y += APART }
+                if let Some(text) = here {
+                    let x = match self.view.layout { Layout::Tiles | Layout::Grid => 16.0, _ if self.items[self.shown[p]].row.icon.is_some() => 82.0, _ => 28.0 };
+                    heads.push((text.to_string(), Rect { x, y, w: self.width - x, h: HEAD }));
+                    y += HEAD;
+                }
+            }
+            for (at, bit, on) in [(p, 1, first), (end - 1, 2, first), (p, 4, last), (end - 1, 8, last)] { if on { corners[at] |= bit } }
             let mut h: f64 = 0.0;
-            for &i in group {
-                let text = self.text_width(i);
+            for n in p..end {
+                let i = self.shown[n];
+                let (text, kind) = (self.text_width(i), self.kind(i));
                 let item = &mut self.items[i];
                 if item.height == 0.0 {
                     item.measured = item.row.image.is_some();
-                    item.height = match self.view.layout {
-                        Layout::Tiles => 178.0,
-                        Layout::Grid => CELL,
+                    item.height = match kind {
+                        Kind::Tile => TILE,
+                        Kind::Card => CARD,
+                        Kind::Picture => picture,
+                        Kind::Grid => CELL,
                         _ if item.row.image.is_some() => (HEIGHT + 2 * AROUND) as f64,
                         _ if lines > 1 => {
                             let lines = item.row.title.lines().map(|l| (l.chars().count() as f64 * 9.0 / text).ceil().max(1.0)).sum::<f64>().min(lines.into());
@@ -796,19 +1089,31 @@ impl Model {
                 }
                 h = h.max(item.height);
             }
-            for n in 0..group.len() { places.push(Rect { x: n as f64 * (w + GAP), y, w, h }) }
+            for n in 0..end - p { places.push(Rect { x: n as f64 * (w + GAP), y, w, h }) }
             y += h + GAP;
+            p = end;
         }
-        self.places = places;
+        (self.places, self.corners, self.heads) = (places, corners, heads);
     }
 
     fn grid(&self) -> bool { self.view.layout == Layout::Grid }
     /// Of the window, and of what is inside of the panel. The style sheet has the padding between them
     fn wide(&self) -> (i32, f64) {
-        if self.grid() { (836, 796.0) } else { let w = if self.view.lines > 1 { WIDE } else { 760 }; (w, w as f64 - 2.0 * PAD) }
+        let most = self.monitor.0 - 2 * EDGE;
+        if self.grid() { return (836, 796.0) }
+        let w = if self.view.width == Width::Wide { WIDEST } else if self.view.lines > 1 { WIDE } else { 760 }.min(most);
+        (w, w as f64 - 2.0 * PAD)
     }
-    fn row(&self) -> f64 { if self.grid() { CELL } else { ROW } }
-    fn tall(&self) -> f64 { ROWS * (self.row() + GAP) - GAP }
+    fn row(&self) -> f64 { if self.grid() { CELL } else if self.pictures { self.picture().1 as f64 + CAPTION } else { ROW } }
+    /// The rows that are visible at once. Those with a fixed height are never cut
+    fn tall(&self) -> f64 {
+        let (row, whole) = (self.row() + GAP, |room: f64| ((room + GAP) / (self.row() + GAP)).floor());
+        match self.view.layout {
+            _ if self.pictures => whole((self.monitor.1 as f64 * 0.7).min(self.room)).clamp(1.0, 3.0) * row - GAP,
+            Layout::Grid => whole(self.room).clamp(1.0, ROWS) * row - GAP,
+            _ => (ROWS * row - GAP).min(self.room).max(ROW),
+        }
+    }
     fn end(&self) -> f64 { (self.places.last().map_or(0.0, |r| r.y + r.h) - self.tall()).max(0.0) }
 
     /// Keeps the selected row in view, with something of its neighbours
@@ -817,7 +1122,7 @@ impl Model {
         let Some(r) = self.position().and_then(|p| self.places.get(p)).copied() else { return };
         let tall = self.tall();
         // A grid only ever shows whole rows
-        let near = if self.grid() { 0.0 } else { 40.0f64.min((tall - r.h).max(0.0) / 2.0) };
+        let near = if self.grid() || self.pictures { 0.0 } else { 40.0f64.min((tall - r.h).max(0.0) / 2.0) };
         self.motion.scroll.target = self.motion.scroll.target.max(r.y + r.h + near - tall).min((r.y - near).max(0.0)).clamp(0.0, end);
     }
 }
@@ -825,6 +1130,17 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers() {
+        for text in ["10", " -3 ", "+5", "2.5", "2,5", "45 %", "45%"] { assert!(number(text), "{text}") }
+        for text in ["", "%", "-", "1.", ".5", "1 2", "10a", "kitchen 10", "1.2.3"] { assert!(!number(text), "{text}") }
+    }
+
+    #[test]
+    fn names_of_keys() {
+        for (key, name) in [("alt+p", "Alt+P"), ("ctrl+return", "Ctrl+Enter"), ("alt+shift+delete", "Alt+Shift+Delete"), ("f5", "F5")] { assert_eq!(key_name(key), name) }
+    }
 
     /// The titles in the order for `query`, each with its weight
     fn found(query: &str, rows: &[(&'static str, f64)]) -> Vec<&'static str> {
