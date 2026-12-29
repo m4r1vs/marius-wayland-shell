@@ -61,7 +61,8 @@ grid() {
   typed emoji; key "grinning cat"; combo enter 0.8; combo enter 0.3; ok "emoji: pasted into the window below" "$(in_box 'cat /tmp/sbx/typed')" 😺
 }
 clipboard() {
-  in_box '$1 menu clipboard'; sleep 0.6; key "285 "; combo enter 0.5; ok "clipboard: copies the exact text" "$(in_box 'wl-paste -n | sha256sum')" "$(in_box 'id=$(cliphist list | grep -m1 -P "\t285 " | cut -f1); cliphist decode $id | sha256sum')"
+  # It also types the text into nothing, which has to be over before the next menu opens
+  in_box '$1 menu clipboard'; sleep 0.6; key "285 "; combo enter 1.5; ok "clipboard: copies the exact text" "$(in_box 'wl-paste -n | sha256sum')" "$(in_box 'id=$(cliphist list | grep -m1 -P "\t285 " | cut -f1); cliphist decode $id | sha256sum')"
   in_box '$1 menu clipboard'; sleep 0.6; shot clipboard; key "284 "; n=$(in_box 'cliphist list | wc -l'); combo alt+x; shot confirm; ok "clipboard: deleting asks first" "$(in_box 'cliphist list | wc -l')" "$n"
   combo alt+x 0.4; ok "clipboard: the second time it deletes" "$(in_box 'cliphist list | wc -l')" "$((n - 1))"; combo esc
   typed clipboard; key DBE99B; combo enter 0.8; combo enter 0.3; ok "clipboard: pasted into the window below" "$(in_box 'cat /tmp/sbx/typed')" "#DBE99B"

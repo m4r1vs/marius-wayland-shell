@@ -71,6 +71,14 @@ fn scope(pid: u32, name: &str) -> Result<(), glib::Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn about_a_picture() {
+        let of = |text| super::picture(text).map(|(title, more)| format!("{title}, {more}"));
+        assert_eq!(of("4 MiB png 2200x900").as_deref(), Some("PNG Image, 2200 × 900 · 4 MiB"));
+        assert_eq!(of("812 B jpeg 12000x24").as_deref(), Some("JPEG Image, 12\u{202f}000 × 24 · 812 B"));
+        for odd in ["", "4 MiB", "4 MiB png", "4 MiB png x", "4 MiB png 1xü"] { assert_eq!(of(odd), None) }
+    }
+
     /// Needs the systemd of a session: cargo test -- --ignored
     #[test]
     #[ignore]
@@ -97,6 +105,17 @@ fn cliphist(args: &[&str]) -> io::Result<Vec<u8>> {
     if output.status.success() { Ok(output.stdout) } else { Err(io::Error::other("cliphist failed")) }
 }
 
+/// `4 MiB png 800x900` as a title and what is below it
+fn picture(about: &str) -> Option<(String, String)> {
+    let (rest, sides) = about.rsplit_once(' ')?;
+    let (size, format) = rest.rsplit_once(' ')?;
+    let (width, height) = sides.split_once('x')?;
+    // 12 000, but 1200
+    let digits = |n: &str| if n.len() > 4 { format!("{}\u{202f}{}", &n[..n.len() - 3], &n[n.len() - 3..]) } else { n.to_string() };
+    if ![width, height].iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) { return None }
+    Some((format!("{} Image", format.to_uppercase()), format!("{} × {} · {size}", digits(width), digits(height))))
+}
+
 /// `line` is ID, a tab and a preview without line breaks. The row has the text itself, or the picture as a file
 fn entry(line: &str, dir: &Path) -> Option<Row> {
     let (id, preview) = line.split_once('\t')?;
@@ -111,7 +130,8 @@ fn entry(line: &str, dir: &Path) -> Option<Row> {
             fs::write(&new, data).ok()?;
             fs::rename(new, &path).ok()?;
         }
-        return Some(Row { image: Some(path), keywords: Some("image".into()), ..Row::new(id, about) });
+        let (title, subtitle) = picture(about).unwrap_or(("Image".into(), about.into()));
+        return Some(Row { image: Some(path), subtitle: Some(subtitle), keywords: Some(format!("image {about}")), ..Row::new(id, title) });
     }
     let text = cliphist(&["decode", id]).ok()?;
     let text = String::from_utf8_lossy(&text[..text.len().min(SHOWN_BYTES)]);

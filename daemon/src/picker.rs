@@ -1,5 +1,5 @@
 //! The window of all menus. It exists once and shows what the current session sends.
-use crate::{blob::{Blob, Shape}, cell::{Cell as RowCell, IMAGE, Images, Kind, glyph}, server, spring::*, stage::{Rect, Stage}};
+use crate::{blob::{Blob, Shape}, cell::{AROUND, Cell as RowCell, Images, Kind, HEIGHT, glyph}, server, spring::*, stage::{Rect, Stage}};
 use async_channel::Sender;
 use gtk4::{gdk, glib, graphene, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, Layer as Shell, LayerShell};
@@ -786,7 +786,7 @@ impl Model {
                     item.height = match self.view.layout {
                         Layout::Tiles => 178.0,
                         Layout::Grid => CELL,
-                        _ if item.row.image.is_some() => IMAGE as f64 + 28.0 + if item.row.title.is_empty() { 0.0 } else { 34.0 },
+                        _ if item.row.image.is_some() => (HEIGHT + 2 * AROUND) as f64,
                         _ if lines > 1 => {
                             let lines = item.row.title.lines().map(|l| (l.chars().count() as f64 * 9.0 / text).ceil().max(1.0)).sum::<f64>().min(lines.into());
                             (lines * 23.0 + 28.0).max(64.0)

@@ -49,7 +49,17 @@ stage { border-radius: 32px; }
 .title.long { font-size: 18px; font-weight: 500; }
 .subtitle { font-size: 16px; font-weight: 400; opacity: 0.75; }
 .hint { font-size: 16px; font-weight: 500; opacity: 0.75; }
-.picture { border-radius: 16px; margin: 0 0 6px; }
+
+/* A picture is 8px from the edges of its row (AROUND in cell.rs), so its corners are 8px less round */
+.pictured { padding-left: 0; }
+.pictured .title { font-size: 18px; font-weight: 600; }
+.photo { border-radius: 4px; background: var(--surface-container-highest); transition: border-radius var(--corners); }
+.tl .photo { border-top-left-radius: 24px; }
+.bl .photo { border-bottom-left-radius: 24px; }
+.selected .photo { border-radius: 28px; }
+.photo.light { background: var(--paper); }
+.photo.dark { background: var(--night); }
+.filled { background: none; }
 
 .tile { padding: 18px 8px 0; }
 .tile .sign { font-size: 34px; }

@@ -27,7 +27,7 @@ for app in "Qqtool" "Qqtool Writer" "Paint Qqtool"; do
 done
 env=(-e CLIPHIST_DB_PATH=/tmp/clip.db -e "WAYLAND_SHELL_PASTE=${PASTE:-wtype -M ctrl v -m ctrl}" -e "WAYLAND_SHELL_MOTION=${MOTION:-standard}"
   -e "WAYLAND_SHELL_FONT=${FONT:-\"SFProDisplay Nerd Font\", sans-serif}")
-"$S" exec "$name" "${env[@]}" -- "$W/test/clip.sh"
+"$S" exec "$name" "${env[@]}" -- "$W/${CLIP:-test/clip.sh}"
 "$S" spawn "$name" "${env[@]}" -- "$B/wayland-shell" daemon
 for bind in "F5 search" "F6 clipboard" "F7 bluetooth" "F9 emoji"; do
   printf 'hl.bind("%s", hl.dsp.exec_cmd("%s menu %s"))\n' "${bind% *}" "$B/wayland-shell" "${bind#* }"

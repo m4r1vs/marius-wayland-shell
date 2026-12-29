@@ -31,6 +31,8 @@ struct More {
     title: gtk4::Label,
     subtitle: gtk4::Label,
     hint: gtk4::Label,
+    /// Always of the same size, whatever is in the file
+    frame: gtk4::Overlay,
     picture: gtk4::Picture,
 }
 
@@ -58,17 +60,21 @@ impl Cell {
         mark.add_overlay(&icon);
         mark.add_overlay(&sign);
         root.append(&mark);
+        // A picture on its own takes as much height as its shape wants, not what was asked for. On top of a box it has no say
+        let frame = gtk4::Overlay::builder().css_classes(["photo"]).child(&gtk4::Box::default()).overflow(gtk4::Overflow::Hidden).valign(gtk4::Align::Center).visible(false)
+            .margin_start(AROUND).margin_end(20).width_request(WIDTH).height_request(HEIGHT).build();
+        let picture = gtk4::Picture::builder().content_fit(gtk4::ContentFit::Cover).build();
+        frame.add_overlay(&picture);
+        root.append(&frame);
         let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).valign(gtk4::Align::Center).hexpand(true).build();
         root.append(&texts);
         let (title, subtitle) = (label("title", &texts), label("subtitle", &texts));
-        let picture = gtk4::Picture::builder().css_classes(["picture"]).content_fit(gtk4::ContentFit::Contain).can_shrink(true).halign(gtk4::Align::Start).build();
-        texts.prepend(&picture);
         let hint = label("hint", if tile { &texts } else { &root });
         if tile {
             for l in [&title, &subtitle, &hint] { l.set_halign(gtk4::Align::Center) }
             root.set_valign(gtk4::Align::Fill);
         }
-        Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, more: Some(More { blob, icon, mark, title, subtitle, hint, picture }) }
+        Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, more: Some(More { blob, icon, mark, title, subtitle, hint, frame, picture }) }
     }
 
     fn shape(kind: Kind, on: bool) -> Shape {
@@ -90,6 +96,9 @@ impl Cell {
         let icon = row.icon.as_ref().unwrap_or(&none);
         text(&self.sign, icon.name.as_deref().map(glyph).or(icon.text.as_deref()));
         let Some(more) = &self.more else { return };
+        let image = row.image.as_ref().filter(|_| self.kind == Kind::Row);
+        // No more text than fits beside the picture
+        let lines = if image.is_some() { lines.min(LINES) } else { lines };
         let several = lines > 1;
         more.title.set_wrap(several);
         more.title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
@@ -107,19 +116,91 @@ impl Cell {
         more.icon.set_visible(icon.app.is_some() || icon.path.is_some());
         if let Some(app) = &icon.app { match gio::Icon::for_string(app) { Ok(i) => more.icon.set_from_gicon(&i), Err(_) => more.icon.set_icon_name(Some("application-x-executable")) } }
         if let Some(path) = &icon.path { more.icon.set_from_file(Some(path)) }
-        more.picture.set_visible(row.image.is_some());
-        more.picture.set_height_request(if row.image.is_some() { IMAGE } else { -1 });
-        match &row.image { Some(path) => images.show(path, &more.picture), None => more.picture.set_paintable(gdk::Paintable::NONE) }
+        if image.is_some() { self.root.add_css_class("pictured") } else { self.root.remove_css_class("pictured") }
+        more.frame.set_visible(image.is_some());
+        match image { Some(path) => images.show(path, &more.picture), None => more.picture.set_paintable(gdk::Paintable::NONE) }
     }
 }
 
 /// Out of the window with it, so the widgets go too
 impl Drop for Cell { fn drop(&mut self) { self.root.unparent() } }
 
-pub const IMAGE: i32 = 168;
+/// Between a picture and the edge of its row, on all sides. The style sheet has the corners that go with it
+pub const AROUND: i32 = 8;
+
+/// Of the frame of a picture. The text is beside it
+const WIDTH: i32 = 200;
+pub const HEIGHT: i32 = 124;
+/// Lines of text that fit there
+const LINES: u8 = 3;
+/// How much of the frame a long picture fills at least in its short direction
+const FILL: f64 = 0.5;
+/// Around a picture with transparent parts
+const INSET: f64 = 12.0;
+
+/// What is behind a picture that does not fill its frame. One with transparent parts needs the opposite of its own color
+#[derive(Clone, Copy, PartialEq)]
+enum Behind { Nothing, Plain, Light, Dark }
+
+/// A picture where it belongs in the frame, with twice the pixels for displays with a scale
+struct Fitted { picture: gdk_pixbuf::Pixbuf, at: [f64; 4], behind: Behind }
+
+impl Fitted {
+    fn new(file: PathBuf) -> Option<Self> {
+        let (_, w, h) = gdk_pixbuf::Pixbuf::file_info(&file)?;
+        let (width, height) = (f64::from(WIDTH), f64::from(HEIGHT));
+        let (w, h) = (w as f64, h as f64);
+        // Never larger than it is
+        let cover = (width / w).max(height / h);
+        let whole = (width / w).min(height / h);
+        // Nearly the same shape: better without the edges than with thin bars
+        let scale = if cover < whole * 1.25 { cover } else { whole.max(cover * FILL) }.min(1.0);
+        let pixels = |side: f64, scale: f64| ((side * (scale * 2.0).min(1.0)).round() as i32).max(1);
+        let picture = gdk_pixbuf::Pixbuf::from_file_at_scale(file, pixels(w, scale), pixels(h, scale), false).ok()?;
+        let behind = Self::behind(&picture);
+        if behind != Behind::Plain {
+            // A logo or an icon, never cut
+            let scale = ((width - 2.0 * INSET) / w).min((height - 2.0 * INSET) / h).min(1.0);
+            let picture = picture.scale_simple(pixels(w, scale).min(picture.width()), pixels(h, scale).min(picture.height()), gdk_pixbuf::InterpType::Bilinear)?;
+            return Some(Self { picture, at: [(width - w * scale) / 2.0, (height - h * scale) / 2.0, w * scale, h * scale], behind });
+        }
+        // The middle, only a long strip is most likely text, which starts on the left
+        let (w, h) = (w * scale, h * scale);
+        let (cut_x, cut_y) = (if w > width * 2.0 { 0.0 } else { (w - width).max(0.0) / 2.0 }, (h - height).max(0.0) / 2.0);
+        let (seen_w, seen_h) = (w.min(width), h.min(height));
+        let (px, py) = (picture.width() as f64 / w, picture.height() as f64 / h);
+        let part = |from: f64, size: f64, per: f64, all: i32| { let from = ((from * per) as i32).min(all - 1); (from, ((size * per).round() as i32).clamp(1, all - from)) };
+        let ((x, pw), (y, ph)) = (part(cut_x, seen_w, px, picture.width()), part(cut_y, seen_h, py, picture.height()));
+        let picture = picture.new_subpixbuf(x, y, pw, ph).copy()?;
+        let behind = if seen_w + 1.0 > width && seen_h + 1.0 > height { Behind::Nothing } else { behind };
+        Some(Self { picture, at: [(width - seen_w) / 2.0, (height - seen_h) / 2.0, seen_w, seen_h], behind })
+    }
+
+    /// The round corners of a window do not count as transparent
+    fn behind(picture: &gdk_pixbuf::Pixbuf) -> Behind {
+        if !picture.has_alpha() { return Behind::Plain }
+        let (bytes, stride, width) = (picture.read_pixel_bytes(), picture.rowstride() as usize, picture.width() as usize * 4);
+        let (mut all, mut solid, mut light) = (0u64, 0u64, 0u64);
+        for p in bytes.chunks(stride).flat_map(|line| line[..width].chunks_exact(4)) {
+            let [r, g, b, a] = [p[0], p[1], p[2], p[3]].map(u64::from);
+            all += 255;
+            solid += a;
+            light += (r * 54 + g * 183 + b * 19) / 256 * a / 255;
+        }
+        if solid * 20 > all * 19 { Behind::Plain } else if light * 10 > solid * 6 { Behind::Dark } else { Behind::Light }
+    }
+}
 
 type Waiting = Vec<glib::WeakRef<gtk4::Picture>>;
-enum Loaded { Waiting(Waiting), Ready(Option<gdk::Paintable>) }
+type Drawn = Option<(gdk::Paintable, Behind)>;
+enum Loaded { Waiting(Waiting), Ready(Drawn) }
+
+fn draw(to: &gtk4::Picture, drawn: Option<&(gdk::Paintable, Behind)>) {
+    to.set_paintable(drawn.map(|(picture, _)| picture));
+    let Some(frame) = to.parent() else { return };
+    // A color under a picture that covers it would be a thin line around its corners
+    frame.set_css_classes(match drawn { Some((_, Behind::Nothing)) => &["photo", "filled"], Some((_, Behind::Light)) => &["photo", "light"], Some((_, Behind::Dark)) => &["photo", "dark"], _ => &["photo"] });
+}
 
 /// Scaled down in threads. Only for as long as the window is open
 #[derive(Default, Clone)]
@@ -130,33 +211,30 @@ impl Images {
     fn show(&self, path: &PathBuf, to: &gtk4::Picture) {
         to.set_widget_name(&path.to_string_lossy());
         match self.0.borrow_mut().get_mut(path) {
-            Some(Loaded::Ready(texture)) => return to.set_paintable(texture.as_ref()),
-            Some(Loaded::Waiting(all)) => { to.set_paintable(gdk::Paintable::NONE); return all.push(to.downgrade()) }
-            None => to.set_paintable(gdk::Paintable::NONE),
+            Some(Loaded::Ready(drawn)) => return draw(to, drawn.as_ref()),
+            Some(Loaded::Waiting(all)) => { draw(to, None); return all.push(to.downgrade()) }
+            None => draw(to, None),
         }
         self.0.borrow_mut().insert(path.clone(), Loaded::Waiting(vec![to.downgrade()]));
         let (this, path) = (self.clone(), path.clone());
         glib::spawn_future_local(async move {
             let file = path.clone();
-            let side = IMAGE * 2;
             // The texture is made from plain bytes, a Pixbuf cannot leave its thread
             let data = gio::spawn_blocking(move || {
-                let p = gdk_pixbuf::Pixbuf::from_file_at_scale(file, side * 2, side, true).ok()?;
-                Some((p.width(), p.height(), p.has_alpha(), p.rowstride() as usize, p.read_pixel_bytes()))
+                let Fitted { picture: p, at, behind } = Fitted::new(file)?;
+                Some((p.width(), p.height(), p.has_alpha(), p.rowstride() as usize, p.read_pixel_bytes(), at, behind))
             }).await.ok().flatten();
-            let texture = data.map(|(w, h, alpha, stride, bytes)| {
+            let drawn = data.and_then(|(w, h, alpha, stride, bytes, [x, y, width, height], behind)| {
                 let format = if alpha { gdk::MemoryFormat::R8g8b8a8 } else { gdk::MemoryFormat::R8g8b8 };
                 let texture = gdk::MemoryTexture::new(w, h, format, &bytes, stride);
-                // Half the size, for sharp pictures on displays with a scale. The widget would take all of it otherwise
-                let (w, h) = (w as f32 / 2.0, h as f32 / 2.0);
                 let snapshot = gtk4::Snapshot::new();
-                snapshot.append_texture(&texture, &graphene::Rect::new(0.0, 0.0, w, h));
-                snapshot.to_paintable(Some(&graphene::Size::new(w, h)))
-            }).flatten();
-            let Some(entry) = this.0.borrow_mut().insert(path.clone(), Loaded::Ready(texture.clone())) else { this.0.borrow_mut().remove(&path); return };
+                snapshot.append_texture(&texture, &graphene::Rect::new(x as f32, y as f32, width as f32, height as f32));
+                Some((snapshot.to_paintable(Some(&graphene::Size::new(WIDTH as f32, HEIGHT as f32)))?, behind))
+            });
+            let Some(entry) = this.0.borrow_mut().insert(path.clone(), Loaded::Ready(drawn.clone())) else { this.0.borrow_mut().remove(&path); return };
             if let Loaded::Waiting(all) = entry {
                 // One that shows another row by now has another name
-                for to in all.iter().filter_map(|w| w.upgrade()).filter(|to| *to.widget_name() == *path.to_string_lossy()) { to.set_paintable(texture.as_ref()) }
+                for to in all.iter().filter_map(|w| w.upgrade()).filter(|to| *to.widget_name() == *path.to_string_lossy()) { draw(&to, drawn.as_ref()) }
             }
         });
     }
