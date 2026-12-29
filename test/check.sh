@@ -5,6 +5,7 @@
 # all functions below. What it needs from the dev shell goes into the sandbox by its path: "$PY" is a python with
 # dbusmock, "$FAKE" is test/fake-bin. in_box has both, and the private bus as the system bus: made up services are started
 # with it before the menu opens, like `in_box '"$PY" -m dbusmock --system NAME PATH INTERFACE >/dev/null 2>&1 &'`. settings.json is read at each opening, so a part writes "$CONF/settings.json".
+# A key that is missing there is the real program (systemctl poweroff), so it always has a fake for each command of power.
 W=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); S=$W/sandbox/sandbox.sh; B=$W/target/release/wayland-shell; export BOX=${BOX:-check${MODE:+-$MODE}}
 [ -n "${WAYLAND_SHELL_EMOJI:-}" ] || exec nix develop "$W" -c "$0" "$@"
 if [ "${1:-}" != --in ]; then
@@ -44,6 +45,7 @@ programs() {
   extra=(-e SECRET_TOKEN=abc); in_box 'cd /tmp; $1 menu env first "second third"'; extra=(); sleep 0.3; key SECRET; combo enter; combo esc; ok "and no others" "$(in_box 'grep -c SECRET_TOKEN /tmp/events')" 0
 }
 shell() {
+  ok "the power commands are fakes" "$(in_box 'for p in systemctl loginctl hyprlock; do command -v $p; done' | grep -vc "/sandbox/stubs/")" 0
   # Each of these has a file of its own that says when it is ready
   for menu in power ssh bluetooth wifi; do
     grep -q 'pub const READY: bool = true' "$W/daemon/src/menus/$menu.rs" || ok "$menu is not offered before it is ready" "$(in_box "\$1 menu $menu 2>&1; echo \$?" | paste -sd' ')" "wayland-shell: there is no menu $menu 2"
@@ -90,6 +92,9 @@ plugins() {
   # All that was picked since the page was opened, as `ID ACTION TEXT`
   picked() { in_box 'cat /tmp/sbx/events' | jq -r '.pick // empty | "\(.id // "-") \(.action) \(.query // "")" | rtrimstr(" ")' | paste -sd,; }
   told() { in_box 'cat /tmp/sbx/events' | jq -r ".$1 // empty | \"\(.view) \(.text // \"\")\"" | paste -sd,; }
+  # Where the menu begins, and how high it is
+  begins() { magick "$SHOTS/$1.png" -fuzz 1% -trim -format '%X%Y' info:; }
+  height() { magick "$SHOTS/$1.png" -fuzz 1% -trim -format '%h' info:; }
   same() { "$S" diff "$SHOTS/$1.png" "$SHOTS/$2.png" 0.1 >/dev/null; echo $?; }
 
   page search; key 300; combo enter; ok "search title: a hint is not found" "$(picked)" ""; key -k BackSpace -k BackSpace -k BackSpace; key red; combo enter; ok "search title: keywords are" "$(picked)" "warm open red"
@@ -119,12 +124,13 @@ plugins() {
   page danger; combo right; combo right; combo enter; shot confirm-plain; combo enter; ok "confirm: without danger" "$(picked)" "wake open"
   page keys; shot keys; combo alt+f; shot keys-asks; ok "keys: asks first" "$(picked)" ""; combo alt+d; ok "keys: another one runs at once" "$(picked)" "home off"
   page keys; combo alt+f; combo alt+f; ok "keys: the second time it runs" "$(picked)" "home forget"
-  page notes; shot notes; combo enter; shot note; sleep 2.6; shot note-over; ok "note: is there" "$(same notes note)" 1; ok "note: and goes by itself" "$(same notes note-over)" 0
+  page notes; shot notes; combo enter; shot note; sleep 2.6; shot note-over; ok "note: is there" "$(same notes note)" 1; ok "note: the menu becomes higher" "$(($(height note) > $(height notes)))" 1; ok "note: but the field stays where it is" "$(begins note)" "$(begins notes)"; ok "note: and goes by itself" "$(same notes note-over)" 0
   combo enter; key x; key -k BackSpace; shot note-key; ok "note: or with the next key" "$(same notes note-key)" 0
   page notes; combo down; combo down; shot notes-third; page notes; combo down; combo enter; shot error; combo down; combo enter; shot error-over; ok "error: is there" "$(same notes error)" 1; ok "error: the next try takes it away" "$(same notes-third error-over)" 0
   page select 1.2; combo enter; ok "select: a row that comes later" "$(picked)" "third open"; combo enter; ok "select: again on the same page" "$(picked)" "third open,first open"
   page select 0; combo down 1; combo enter; ok "select: not if the user has moved" "$(picked)" "second open"
   page always; key doc; in_box '$1 menu pages cards'; sleep 0.5; ok "other arguments: the menu begins again" "$(state menu)" pages; combo enter; ok "other arguments: and nothing of the last one is left" "$(picked)" "r1 open"
+  page cards; in_box 'PAGES_X=1 $1 menu pages cards'; sleep 0.5; ok "another variable: the menu begins again" "$(state menu)" pages; in_box 'PAGES_X=1 $1 menu pages cards'; sleep 0.3; ok "the same variable closes it" "$(state menu)" ""
   page cards; in_box '$1 menu pages cards'; sleep 0.3; ok "the same arguments close it" "$(state menu)" ""; page cards; in_box '$1 menu pages'; sleep 0.3; ok "and none do" "$(state menu)" ""
   bg 'printf "%s\n" one two | $1 pick --other "Use it" --json --icon link'; key on; shot pick-other; combo enter; ok "pick --json: a row" "$(out)" '{"id":"one"}'
   bg 'printf "%s\n" one two | $1 pick --other "Use it" --json'; key on; combo ctrl+enter; ok "pick --json: text" "$(out)" '{"text":"on"}'
