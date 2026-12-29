@@ -15,7 +15,7 @@ part() {
     for _ in {1..60}; do [ -n "$(owner)" ] && [ "$(owner)" = "$(in_box 'cat /tmp/sbx/bluez.pid')" ] && break; sleep 0.05; done; sleep 0.3; calls >/dev/null
   }
   open() { [ -z "$(state menu)" ] || combo esc; in_box '$1 menu bluetooth'; sleep 0.6; calls >/dev/null; }
-  notified() { in_box 'grep -o "Notify.*" /tmp/sbx/notes 2>/dev/null; : >/tmp/sbx/notes' | cut -d'"' -f6,8 | tr '"' ' '; }
+  notified() { in_box 'grep -a Notify /tmp/sbx/notes 2>/dev/null; : >/tmp/sbx/notes' | cut -d'"' -f6,8 | tr '"' ' '; }
 
   ok "the system bus of the machine is not there" "$(in_box '[ -e /run/dbus/system_bus_socket ] && echo there; env -u DBUS_SYSTEM_BUS_ADDRESS dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>&1 | grep -c "Failed to open connection"')" 1
   ok "the shell has the private one" "$(in_box 'for p in /proc/[0-9]*; do case $(readlink $p/exe) in */wayland-shell-daemon) tr "\0" "\n" <$p/environ | grep ^DBUS_SYSTEM_BUS_ADDRESS= ;; esac; done')" DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/sbx/bus
