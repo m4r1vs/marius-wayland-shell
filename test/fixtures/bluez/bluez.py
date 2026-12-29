@@ -47,6 +47,7 @@ DEVICES = {
     "BB:00:00:00:00:08": {"name": "Hasty Radio", "icon": "audio-card", "new": 200, "pair": "hasty pin"},
     # As long as a name can be
     "BB:00:00:00:00:09": {"name": ("Überlanger Gerätename 🎧 " * 20).encode()[:246].decode(errors="ignore"), "icon": "audio-headset", "new": 0, "bonded": True, "fail": "br-connection-page-timeout"},
+    "BB:00:00:00:00:0A": {"name": "Talkative Speaker of the Living Room", "icon": "audio-card", "new": 0, "bonded": True, "fail": "it failed for a reason that nobody has thought of, " * 6},
 }
 STATE = {"agents": {}, "scans": set(), "starting": set(), "scan": 0, "set": 250}
 

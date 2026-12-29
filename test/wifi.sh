@@ -59,7 +59,7 @@ part() {
   open; join late; combo enter 0.3; ok "an empty password goes back" "$(calls)" ""; combo esc
   # Half of a password is not kept for the page of another network
   nm; open; join nord; key half; radio Power boolean:false; radio Power boolean:true; sleep 1.5; join mesh; shot wifi-next-password; key "$good"; combo enter 1.8; did "another network after the radio was off" "AddAndActivateConnection Mesh"; ok "gets its password and nothing else" "$(settings | grep -o '"psk": "[^"]*"')" '"psk": "'"$good"'"'
-  nm; open; join nord; key half; radio Plug boolean:false; radio Plug boolean:true; sleep 1; join mesh; combo enter; ok "nor after the adapter was unplugged" "$(calls)" ""; combo esc
+  nm; open; join nord; key halfsecret; radio Plug boolean:false; radio Plug boolean:true; sleep 1; join mesh; combo enter; ok "nor after the adapter was unplugged" "$(calls)" ""; combo esc
   # The access point that was there when the page opened is gone, the network is not
   nm; open; join mesh; radio LeaveBest string:Mesh; key "$good"; combo enter 1.8; shot wifi-other-point; did "goes through another access point" "AddAndActivateConnection Mesh"; ok "with that password" "$(settings | grep -o '"psk": "[^"]*"')" '"psk": "'"$good"'"'
   nm; open; join mesh; radio Leave string:Mesh; key "$good"; combo enter 0.5; shot wifi-no-point; ok "a network that is gone is not tried" "$(calls)" ""

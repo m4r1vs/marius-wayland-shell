@@ -83,9 +83,10 @@ part() {
   in_box 'kill $(cat /tmp/sbx/bluez.pid); rm /tmp/sbx/bluez.pid'; sleep 0.4; shot bluetooth-died; ok "BlueZ ends, the menu does not" "$(state menu)" bluetooth
   bluez; find phone; combo enter 1; in_box 'kill $(cat /tmp/sbx/bluez.pid); rm /tmp/sbx/bluez.pid'; sleep 0.6; shot bluetooth-died-pairing; ok "also while a device is paired" "$(state menu)" bluetooth
 
-  # A name as long as possible: the window is as wide as ever
+  # A name as long as possible, and a reason that nobody knows: the window is as wide as ever
   wide() { magick "$SHOTS/$1.png" -trim -format %w info:; }
-  bluez; open; key kitchen; combo enter; shot bluetooth-short; radio Come string:$id:09; open; key lang; combo enter; combo enter 1.5; shot bluetooth-long; ok "a long name does not widen the window" "$(wide bluetooth-long)" "$(wide bluetooth-short)"; calls >/dev/null
+  bluez; open; key kitchen; combo enter; shot bluetooth-short; radio Come string:$id:09; open; key lang; combo enter; combo enter 1.5; shot bluetooth-long; ok "a long name does not widen the window" "$(wide bluetooth-long)" "$(wide bluetooth-short)"
+  radio Come string:$id:0A; open; key talk; combo enter; combo enter 1.5; shot bluetooth-reason; ok "nor does a long reason" "$(wide bluetooth-reason)" "$(wide bluetooth-short)"; calls >/dev/null
 
   # Off, blocked by a program, blocked by a switch
   bluez; open; key power; combo enter 0.1; shot bluetooth-turning-off; sleep 0.6; did "power off" "set Powered off"; combo enter 0.1; shot bluetooth-turning-on; sleep 1; did "turn on" "set Powered on"; ok "without rfkill, as nothing was blocked" "$(asked)" 0; shot bluetooth-turned-on
