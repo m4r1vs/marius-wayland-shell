@@ -1,0 +1,5 @@
+#!/bin/sh
+# In the place of a terminal: terminal FILE [ARG]… writes each argument as a line into FILE, and opens nothing
+file=$1; shift
+printf '%s\n' "$@" >"$file.new"
+mv "$file.new" "$file"

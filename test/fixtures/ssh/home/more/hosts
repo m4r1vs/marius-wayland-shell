@@ -1,0 +1,4 @@
+Host build build-2
+	User ci
+Include ~/.ssh/config
+Host gate
