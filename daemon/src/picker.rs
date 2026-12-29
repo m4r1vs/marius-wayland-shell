@@ -260,7 +260,7 @@ impl Picker {
                 { let mut m = self.model.borrow_mut(); let next = m.neighbour(&ids); m.items.retain(|i| !ids.contains(&i.row.id)); m.reindex(); if next.is_some() { m.selected = next } }
                 self.refresh();
             }
-            ToShell::Clear(_) => { let mut m = self.model.borrow_mut(); m.items.clear(); m.index.clear(); }
+            ToShell::Clear(_) => self.model.borrow_mut().empty(),
             ToShell::Done(_) => { self.model.borrow_mut().view.busy = false; self.ready() }
             ToShell::Error(error) => { { let mut m = self.model.borrow_mut(); m.error = Some(error.text); m.view.busy = false; } self.ready() }
             ToShell::Close(_) => self.close(Reason::Picked),
@@ -279,8 +279,7 @@ impl Picker {
                 let old = Saved { query: self.text.text().into(), id: m.selected.take() };
                 let left = m.view.id.clone();
                 m.pages.insert(left, old);
-                m.items.clear();
-                m.index.clear();
+                m.empty();
                 m.marked.clear();
                 m.error = None;
                 let saved = m.pages.remove(&view.id).unwrap_or_default();
@@ -752,6 +751,8 @@ impl Model {
             None => { self.index.insert(item.row.id.clone(), self.items.len()); self.items.push(item) }
         }
     }
+    /// `shown` and `places` are about the items, and a frame can come before there are new ones
+    fn empty(&mut self) { self.items.clear(); self.index.clear(); self.shown.clear(); self.places.clear() }
     fn reindex(&mut self) { self.index = self.items.iter().enumerate().map(|(i, item)| (item.row.id.clone(), i)).collect() }
 
     fn actions(&self) -> Vec<Action> {

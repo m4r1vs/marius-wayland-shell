@@ -38,6 +38,7 @@ programs() {
 }
 shell() {
   in_box '$1 menu nothing 2>/tmp/sbx/err; echo $? >/tmp/sbx/code'; ok "a menu that does not exist" "$(code)" 2
+  in_box 'for i in {1..24}; do $1 menu clipboard; sleep 0.0$((i % 10)); done; $1 get >/dev/null'; ok "survives being opened again and again" "$?" 0; sleep 0.3; [ -z "$(state menu)" ] || combo esc
   in_box '$1 menu broken'; sleep 0.4; shot broken; combo esc
   bg '$1 run '"$W/test/dies.sh"; ok "(its window was open)" "$(in_box 'ls /tmp/sbx/code 2>&1 | grep -c cannot')" 1; sleep 1.2; ok "a back end that is killed closes its window" "$(state menu)" ""
   bg 'echo first | $1 pick'; in_box '$1 menu search'; sleep 0.3; ok "another menu replaces an open one" "$(out)$(code)" 1; ok "and is open" "$(state menu)" search
