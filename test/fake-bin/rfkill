@@ -1,0 +1,10 @@
+#!/bin/sh
+# In the place of rfkill in tests, it never touches a radio. What it knows is in `rfkill.state` in the runtime
+# directory: `SOFT HARD` for Bluetooth, each blocked or unblocked. Without the file nothing is blocked. `unblock` and
+# `block` change SOFT and are written down as `record` does, everything else is taken as a question
+here=$(dirname "$(readlink -f "$0")"); file=$XDG_RUNTIME_DIR/rfkill.state; soft=unblocked hard=unblocked
+[ ! -e "$file" ] || read -r soft hard <"$file"
+case ${1:-} in
+  block | unblock) echo "${1}ed $hard" >"$file"; RECORD_AS=rfkill exec "$here/record" "$@" ;;
+esac
+printf '{"rfkilldevices":[{"type":"bluetooth","soft":"%s","hard":"%s"},{"type":"wlan","soft":"unblocked","hard":"unblocked"}]}\n' "$soft" "$hard"

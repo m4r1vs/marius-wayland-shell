@@ -12,6 +12,7 @@ window { background: none; color: var(--on-surface); }
 .search blob { color: var(--accent); transition: color 200ms; }
 .search overlay label { color: var(--on-accent); font-size: 28px; }
 .search text { font-size: 28px; caret-color: var(--accent); }
+.search text.fixed { caret-color: transparent; }
 .search text placeholder { color: alpha(var(--on-accent-container), 0.6); }
 .about-text { font-size: 15px; font-weight: 500; color: alpha(var(--on-accent-container), 0.75); }
 .status { font-size: 18px; font-weight: 500; font-feature-settings: "tnum"; }

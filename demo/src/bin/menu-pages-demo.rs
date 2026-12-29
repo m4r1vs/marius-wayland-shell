@@ -24,8 +24,11 @@ const PAGES: &[(&str, &str)] = &[
 {"view": {"id": "main", "search": "title", "placeholder": "Action…", "body": {"icon": {"name": "conversation"}, "state": "urgent", "caption": "Conversation", "text": "LONG", "detail": "Two hours ago"}}}
 {"rows": [{"id": "open", "title": "Open", "icon": {"name": "open"}}, {"id": "copy", "title": "Copy", "icon": {"name": "copy"}}, {"id": "pin", "title": "Pin", "icon": {"name": "pin"}}]}"#),
     ("text", r#"
-{"view": {"id": "main", "layout": "text", "input": "none", "placeholder": "Radio Doctor", "icon": {"name": "diagnose"}, "body": {"icon": {"name": "info"}, "caption": "Radio doctor", "text": "awdl0: up\nchannel 6\n  scan   ok   12 ms", "mono": true}}}
+{"view": {"id": "main", "parent": "start", "layout": "text", "input": "none", "placeholder": "Radio Doctor", "icon": {"name": "diagnose"}, "body": {"icon": {"name": "info"}, "caption": "Radio doctor", "text": "awdl0: up\nchannel 6\n  scan   ok   12 ms", "mono": true}}}
 {"rows": [{"id": "never", "title": "Never Shown"}]}"#),
+    ("values", r#"
+{"view": {"id": "main", "input": "query", "placeholder": "Preset, Kelvin or %…", "icon": {"name": "evening"}, "empty": "A preset, 3400 K or 85 %"}}
+{"rows": [{"id": "evening", "title": "Evening", "icon": {"name": "dusk"}}, {"id": "night", "title": "Night", "icon": {"name": "night"}}, {"id": "off", "title": "Off", "icon": {"name": "light-off"}}]}"#),
     ("always", r#"
 {"view": {"id": "main", "search": "title", "placeholder": "Select Folder…", "icon": {"name": "folder"}, "other": {"id": "path", "label": "Use this path", "when": "always", "icon": {"name": "folder-open"}}}}
 {"rows": [{"id": "docs", "title": "~/Documents", "icon": {"name": "folder"}}, {"id": "pics", "title": "~/Pictures", "icon": {"name": "folder"}}]}"#),
@@ -52,6 +55,9 @@ const PAGES: &[(&str, &str)] = &[
     ("keys", r#"
 {"view": {"id": "main", "search": "title", "placeholder": "Search Networks…", "icon": {"name": "wifi-4"}}}
 {"rows": [{"id": "home", "title": "Home", "icon": {"name": "wifi-4"}, "hint": "Connected", "state": ["active"], "actions": [{"id": "open", "label": "Connect"}, {"id": "off", "label": "Disconnect", "key": "alt+d"}, {"id": "forget", "label": "Forget", "key": "alt+f", "confirm": "Forget it?", "danger": true}]}, {"id": "cafe", "title": "Café", "icon": {"name": "wifi-2"}}]}"#),
+    ("leaves", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Search Networks…", "actions": [{"id": "open", "label": "Connect"}, {"id": "forget", "label": "Forget", "key": "alt+f", "confirm": "Forget it?", "danger": true}]}}
+{"rows": [{"id": "gone", "title": "Out of Reach Soon", "icon": {"name": "wifi-1"}}, {"id": "home", "title": "Home", "icon": {"name": "wifi-4"}}, {"id": "cafe", "title": "Café", "icon": {"name": "wifi-2"}}]}"#),
     ("notes", r#"
 {"view": {"id": "main", "search": "title", "placeholder": "Try Something…"}}
 {"rows": [{"id": "good", "title": "Works", "icon": {"name": "check"}}, {"id": "bad", "title": "Fails", "icon": {"name": "failed"}}, {"id": "same", "title": "Says Nothing", "icon": {"name": "note"}}]}"#),
@@ -63,6 +69,25 @@ const PAGES: &[(&str, &str)] = &[
 
 fn say(line: &str) {
     match serde_json::from_str::<ToShell>(line) { Ok(message) => { send(message); } Err(error) => panic!("{error}: {line}") }
+}
+
+/// `85 %` or `3400K`, and what Enter does with it
+fn value(text: &str) -> Option<String> {
+    let text = text.trim();
+    let digits = text.trim_end_matches(['K', 'k', '%']).trim_end();
+    let n: u32 = digits.parse().ok()?;
+    Some(if text.ends_with('%') || n <= 100 && digits == text { format!("Set brightness to {n} %") } else { format!("Set {n} K") })
+}
+/// The page `values` searches itself, so it can say what Enter will do: for a value that is the only row, else those with
+/// the text in them, first the ones that begin with it
+fn values(text: &str) {
+    let lines = PAGES.iter().find(|(name, _)| *name == "values").expect("values").1;
+    let Some(ToShell::Rows(mut rows)) = lines.lines().filter_map(|l| serde_json::from_str(l).ok()).nth(1) else { panic!("a view and rows") };
+    if let Some(title) = value(text) { send(ToShell::Set(vec![Row { icon: Icon::name("check"), ..Row::new("value", title) }])); return }
+    let text = text.trim().to_lowercase();
+    rows.retain(|row| row.title.to_lowercase().contains(&text));
+    rows.sort_by_key(|row| !row.title.to_lowercase().starts_with(&text));
+    send(ToShell::Set(rows));
 }
 
 fn main() {
@@ -84,6 +109,7 @@ fn main() {
             for name in names.iter().filter(|n| !n.contains("-5")) { send(ToShell::Update(Update { id: name.clone(), image: Some(PathBuf::from(&dir).join(name)), ..Default::default() })); }
         }
         "select" => { thread::spawn(|| { thread::sleep(Duration::from_millis(500)); send(ToShell::Rows(vec![Row::new("third", "Third"), Row::new("fourth", "Fourth")])); }); }
+        "leaves" => { thread::spawn(|| { thread::sleep(Duration::from_millis(1200)); send(ToShell::Remove(vec!["gone".into()])); }); }
         "icons" => {
             send(ToShell::View(Box::new(View { id: "main".into(), columns: 3, placeholder: Some("Icon…".into()), ..Default::default() })));
             let names: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!("../../../daemon/src/icons.json")).expect("icons");
@@ -93,6 +119,7 @@ fn main() {
     }
     for event in events() {
         writeln!(log, "{}", serde_json::to_string(&event).expect("json")).expect("events");
+        if let (FromShell::Query(typed), "values") = (&event, page) { values(&typed.text) }
         let FromShell::Pick(pick) = &event else { continue };
         match (page, pick.id.as_str()) {
             ("query", "clear") => say(r#"{"view": {"id": "q1", "input": "query", "placeholder": "Calculate…", "query": ""}}"#),

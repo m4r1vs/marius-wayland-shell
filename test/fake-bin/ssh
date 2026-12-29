@@ -1,0 +1,14 @@
+#!/bin/sh
+# In the place of ssh in tests, it never connects. `ssh -G -F CONFIG … HOST` answers from the table CONFIG.answers next
+# to the configuration, with lines of NAME USER HOSTNAME [SECONDS]: SECONDS is how long it takes. A name that is not
+# there, or no table, is an error. Any other call is only written down, as `record` does
+here=$(dirname "$(readlink -f "$0")"); config=; host=; asks=
+for arg in "$@"; do case $arg in -*G*) asks=1 ;; esac; done
+[ -n "$asks" ] || RECORD_AS=ssh exec "$here/record" "$@"
+while [ $# -gt 0 ]; do case $1 in -F) config=${2:-}; [ $# -lt 2 ] || shift ;; -*) ;; *) host=$1 ;; esac; shift; done
+while read -r name user to seconds; do
+  [ -n "$host" ] && [ "$name" = "$host" ] || continue
+  [ -z "$seconds" ] || sleep "$seconds"
+  printf 'host %s\nuser %s\nhostname %s\nport 22\n' "$name" "$user" "$to"; exit 0
+done 2>/dev/null <"$config.answers"
+echo "ssh: no answer for $host" >&2; exit 255

@@ -145,6 +145,24 @@ mod tests {
         assert!(attempt(&argv(&["/does/not/exist"]), "test", LONG).is_some_and(|e| e.starts_with("/does/not/exist: ")));
     }
 
+    /// The programs that menus call by name, in the place of the real ones: test/fake-bin
+    #[test]
+    fn fakes_answer() {
+        isolated();
+        let ask = |all: &[&str]| run(&argv(all), b"", LONG).map(|o| (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned())).expect("fake");
+        let dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"));
+        let config = dir.join("fakes_answer").to_string_lossy().into_owned();
+        fs::write(format!("{config}.answers"), "box me box.example.org\n").expect("answers");
+        assert_eq!(ask(&["ssh", "-G", "-F", &config, "box"]), (true, "host box\nuser me\nhostname box.example.org\nport 22\n".into()));
+        assert!(!ask(&["ssh", "-G", "-F", &config, "other"]).0);
+        fs::write(dir.join("rfkill.state"), "blocked unblocked\n").expect("state");
+        let soft = || serde_json::from_str::<serde_json::Value>(&ask(&["rfkill", "--json", "--output", "TYPE,SOFT,HARD"]).1).expect("json")["rfkilldevices"][0]["soft"].clone();
+        assert_eq!(soft(), "blocked");
+        assert!(ask(&["rfkill", "unblock", "bluetooth"]).0);
+        assert_eq!(soft(), "unblocked");
+        fs::remove_file(dir.join("rfkill.state")).expect("remove");
+    }
+
     /// Needs the systemd of a session, so it is the only one that is not isolated: cargo test -- --ignored
     #[test]
     #[ignore]

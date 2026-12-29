@@ -84,7 +84,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `lines` | how many lines a title may have. Rows are then as high as their text |
 | `width` | `normal` or `wide`, for pictures |
 | `accent` | `primary`, `secondary`, `tertiary`, or `off` for something that is turned off |
-| `input` | `filter`: the shell searches. `query`: the back end does. `text`, `secret`: to submit. `none` |
+| `input` | `filter`: the shell searches, and the back end only gets the text with a `pick`. `query`: the back end searches and gets each change of the text. `text`, `secret`: to submit. `none`: nothing can be typed, Backspace always goes back |
 | `search` | what the shell searches: `all`, or `title` for only titles and `keywords` |
 | `sort` | `match` or `none`, while searching |
 | `query` | puts this text into the field, `""` empties it. Without it the text stays |
@@ -104,7 +104,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 
 `weight` says how much a row is used, from 0 (or not set) to 1. While searching with `sort` `match`, it decides between rows that match at the start of a word, and a row with a high one can come before a better match without one, but never before a row whose whole title was typed. Without a text, rows stay in the order in which they were sent.
 
-**The first action is Enter.** Others have a key, and the shell shows those of the selected row at the bottom with their keys. `confirm` asks on the first press and runs on the second, `danger` puts both in the color of errors.
+**The first action is Enter.** Others have a key, and the shell shows those of the selected row at the bottom with their keys. `confirm` asks on the first press and runs on the second, `danger` puts both in the color of errors. The question goes away when another row is selected, also if that happens because its row is gone.
 
 **What is searched** is the title, subtitle, hint and `keywords` of a row. If hints are values or states, typing `on` or `45` would find the wrong row. `search` `title` leaves them out:
 
@@ -139,6 +139,8 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 ```json
 {"set":[{"id":"aa","title":"Headphones","hint":"Connected","state":["active"],"section":"Paired"},{"id":"bb","title":"Keyboard","section":"Paired"}]}
 ```
+
+**The best match comes first.** New text selects the first row again. On a page with `input` `query` it also stays on the first one with each `set`, until the user moves the selection or uses a row, so rows in their order are enough and `select` is not needed.
 
 **Sections.** Where the `section` of a row is another one than that of the row before, its name is a heading. The shell does not sort by it, and while searching with `sort` `match` there are no headings.
 

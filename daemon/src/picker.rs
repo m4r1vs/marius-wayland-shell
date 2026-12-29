@@ -409,6 +409,9 @@ impl Picker {
         if view.select.is_some() { self.model.borrow_mut().want.clone_from(&view.select) }
         let secret = view.input == Input::Secret;
         self.text.set_visibility(!secret);
+        // Nothing to type there, so nothing is taken that would only be in the way of going back
+        self.text.set_editable(view.input != Input::None);
+        if view.input == Input::None { self.text.add_css_class("fixed") } else { self.text.remove_css_class("fixed") }
         self.text.set_input_purpose(if secret { gtk4::InputPurpose::Password } else { gtk4::InputPurpose::FreeForm });
         let rows = !matches!(view.layout, Layout::Prompt | Layout::Text);
         { let mut m = self.model.borrow_mut(); m.confirm = None; m.view = view; m.version += 1; let v = m.version; for i in &mut m.items { (i.version, i.height, i.measured) = (v, 0.0, false) } }
@@ -474,7 +477,8 @@ impl Picker {
                     this.send_query();
                 })));
             }
-            if m.view.input == Input::Filter { m.moved = false; m.want = None; m.selected = None; m.motion.scroll.target = 0.0 }
+            // Other text, so the best match again, on a page that the back end searches as well
+            if matches!(m.view.input, Input::Filter | Input::Query) { m.moved = false; m.want = None; m.selected = None; m.motion.scroll.target = 0.0 }
         }
         self.refresh();
     }
@@ -520,7 +524,7 @@ impl Picker {
                 drop(m);
                 self.step(1)
             }
-            Key::BackSpace if self.text.text().is_empty() => {
+            Key::BackSpace if self.text.text().is_empty() || !self.text.is_editable() => {
                 let view = { let m = self.model.borrow(); m.view.parent.is_some().then(|| m.view.id.clone()) };
                 match view { Some(view) => self.tell(FromShell::Back(Back { view })), None => return false }
             }
@@ -552,6 +556,8 @@ impl Picker {
             };
             let Some(action) = action else { return };
             if m.index.get(&id).is_some_and(|&i| m.items[i].row.state.iter().any(|s| matches!(s, State::Disabled | State::Busy))) { return }
+            // Used, so it stays selected when other rows come
+            if !id.is_empty() { m.moved = true }
             let sure = m.confirm.as_ref().is_some_and(|(row, asked)| *row == id && asked.id == action.id);
             if action.confirm.is_some() && !sure { m.confirm = Some((id, action)); None }
             else {
@@ -664,7 +670,7 @@ impl Picker {
     fn head(&self) {
         let m = self.model.borrow();
         let v = &m.view;
-        self.text.set_placeholder_text(v.placeholder.as_deref().or(Some("Search…")));
+        self.text.set_placeholder_text(v.placeholder.as_deref().or((v.input != Input::None).then_some("Search…")));
         let hint = v.hint.as_deref().filter(|t| !t.is_empty());
         self.hint.set_visible(hint.is_some());
         self.hint.set_text(hint.unwrap_or_default());
@@ -760,6 +766,7 @@ impl Picker {
             let known = m.selected.as_ref().is_some_and(there);
             let near = m.near.take().filter(|_| !known && !m.shown.is_empty()).map(|p| p.min(m.shown.len() - 1));
             if !known || !m.moved { m.selected = m.shown.get(near.unwrap_or(0)).map(|&i| m.items[i].row.id.clone()) }
+            if !m.still_asks() { m.confirm = None }
         }
         self.head();
         {
@@ -976,7 +983,8 @@ impl Model {
 
     /// Exactly these, in this order. What did not change is not drawn again
     fn set(&mut self, rows: Vec<Row>) {
-        let at = self.position();
+        // On a page that the back end searches the first row is the best one, until the user has chosen another
+        let at = self.position().filter(|_| self.moved || self.view.input != Input::Query);
         let mut old: HashMap<String, Item> = std::mem::take(&mut self.items).into_iter().map(|i| (i.row.id.clone(), i)).collect();
         self.index.clear();
         let other = old.remove(OTHER).map(|i| i.row);
@@ -1031,6 +1039,14 @@ impl Model {
         let row = self.selected.as_ref().and_then(|id| self.index.get(id)).map(|&i| &self.items[i].row.actions).filter(|a| !a.is_empty());
         let all = row.unwrap_or(&self.view.actions);
         if all.is_empty() { vec![Action::new("open", "Open")] } else { all.clone() }
+    }
+    /// The question is about the row that is selected and what can be done with it. Rows can go or change by themselves
+    fn still_asks(&self) -> bool {
+        let Some((id, action)) = &self.confirm else { return true };
+        // About the typed text
+        if id.is_empty() { return self.offered || self.shown.is_empty() }
+        let ready = |&i: &usize| !self.items[i].row.state.iter().any(|s| matches!(s, State::Disabled | State::Busy));
+        self.selected.as_ref() == Some(id) && self.index.get(id).is_some_and(ready) && self.actions().contains(action)
     }
     fn position(&self) -> Option<usize> { let i = *self.index.get(self.selected.as_ref()?)?; self.shown.iter().position(|&s| s == i) }
 

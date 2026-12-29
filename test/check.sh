@@ -6,6 +6,7 @@
 # dbusmock, "$FAKE" is test/fake-bin. in_box has both, and the private bus as the system bus: made up services are started
 # with it before the menu opens, like `in_box '"$PY" -m dbusmock --system NAME PATH INTERFACE >/dev/null 2>&1 &'`. settings.json is read at each opening, so a part writes "$CONF/settings.json".
 # A key that is missing there is the real program (systemctl poweroff), so it always has a fake for each command of power.
+# `ssh` and `rfkill` are fakes in every sandbox, by sandbox/stubs. What they answer is in files, see test/fake-bin
 W=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); S=$W/sandbox/sandbox.sh; B=$W/target/release/wayland-shell; export BOX=${BOX:-check${MODE:+-$MODE}}
 [ -n "${WAYLAND_SHELL_EMOJI:-}" ] || exec nix develop "$W" -c "$0" "$@"
 if [ "${1:-}" != --in ]; then
@@ -45,7 +46,7 @@ programs() {
   extra=(-e SECRET_TOKEN=abc); in_box 'cd /tmp; $1 menu env first "second third"'; extra=(); sleep 0.3; key SECRET; combo enter; combo esc; ok "and no others" "$(in_box 'grep -c SECRET_TOKEN /tmp/events')" 0
 }
 shell() {
-  ok "the power commands are fakes" "$(in_box 'for p in systemctl loginctl hyprlock; do command -v $p; done' | grep -vc "/sandbox/stubs/")" 0
+  ok "the programs of the built in menus are fakes" "$(in_box 'for p in systemctl loginctl hyprlock ssh rfkill; do command -v $p; done' | grep -vc "/sandbox/stubs/")" 0
   # Each of these has a file of its own that says when it is ready
   for menu in power ssh bluetooth wifi; do
     grep -q 'pub const READY: bool = true' "$W/daemon/src/menus/$menu.rs" || ok "$menu is not offered before it is ready" "$(in_box "\$1 menu $menu 2>&1; echo \$?" | paste -sd' ')" "wayland-shell: there is no menu $menu 2"
@@ -105,6 +106,11 @@ plugins() {
   combo enter; ok "body: and the selection stays" "$(picked)" "open open"
   page middle; combo ctrl+e; combo enter; ok "body: with a short one the keys move the rows" "$(picked)" "delete open"
   page text; shot body-only; combo enter; ok "layout text: no rows" "$(picked)" ""
+  key abc; shot body-typed; ok "input none: takes no text" "$(same body-only body-typed)" 0; key -k BackSpace; ok "input none: one backspace goes back" "$(told back)" "main "
+  page values; key n; combo enter; ok "input query: the first of the new rows is selected" "$(picked)" "night open n"
+  page values; combo down; key n; combo enter; ok "input query: also if another one was before" "$(picked)" "night open n"
+  page values; key n; combo down; key -k BackSpace; combo down; combo down; combo enter; ok "input query: and it can be moved again" "$(picked)" "off open"
+  page values; key xyz; shot values-none; combo enter; ok "input query: nothing without rows" "$(picked)" ""; page values; key 3400K; shot values; combo enter; ok "input query: a value instead of a row" "$(picked)" "value open 3400K"
   page always; key doc; shot other-always; combo enter; ok "other always: Enter takes the row" "$(picked)" "docs open doc"
   page always; key doc; combo ctrl+enter; ok "other always: ctrl+enter takes the text" "$(picked)" "- path doc"
   page always; key doc; combo down; combo enter; ok "other always: it is the last row" "$(picked)" "- path doc"
@@ -124,6 +130,8 @@ plugins() {
   page danger; combo right; combo right; combo enter; shot confirm-plain; combo enter; ok "confirm: without danger" "$(picked)" "wake open"
   page keys; shot keys; combo alt+f; shot keys-asks; ok "keys: asks first" "$(picked)" ""; combo alt+d; ok "keys: another one runs at once" "$(picked)" "home off"
   page keys; combo alt+f; combo alt+f; ok "keys: the second time it runs" "$(picked)" "home forget"
+  page leaves 1.6; shot leaves; page leaves; combo alt+f; shot leaves-asks; sleep 1.2; shot leaves-gone; ok "a question goes with its row" "$(same leaves leaves-gone)" 0; ok "(it was asked)" "$(same leaves-asks leaves-gone)" 1
+  combo alt+f; ok "and is asked again for the next one" "$(picked)" ""; combo alt+f; ok "which then runs" "$(picked)" "home forget"
   page notes; shot notes; combo enter; shot note; sleep 2.6; shot note-over; ok "note: is there" "$(same notes note)" 1; ok "note: the menu becomes higher" "$(($(height note) > $(height notes)))" 1; ok "note: but the field stays where it is" "$(begins note)" "$(begins notes)"; ok "note: and goes by itself" "$(same notes note-over)" 0
   combo enter; key x; key -k BackSpace; shot note-key; ok "note: or with the next key" "$(same notes note-key)" 0
   page notes; combo down; combo down; shot notes-third; page notes; combo down; combo enter; shot error; combo down; combo enter; shot error-over; ok "error: is there" "$(same notes error)" 1; ok "error: the next try takes it away" "$(same notes-third error-over)" 0
