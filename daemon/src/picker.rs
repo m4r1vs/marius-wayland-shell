@@ -43,6 +43,9 @@ struct Model {
     selected: Option<String>,
     /// The user has moved the selection, so new rows do not
     moved: bool,
+    /// The rows are other ones than before, as after typing. Nothing fades or slides until the selection is moved:
+    /// the widgets are used again, so the old selection would fade out somewhere further down
+    still: bool,
     /// Scrolled with the wheel, away from the selected row
     wheel: bool,
     /// Drawn once at the start, invisible, so everything is loaded
@@ -132,7 +135,7 @@ impl Picker {
         let still = |kind| Spring::new(0.0, kind);
         let model = Model {
             session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, wheel: false, quiet: false, width: 0.0, marked: HashSet::new(), pages: HashMap::new(), confirm: None, error: None,
+            selected: None, moved: false, still: true, wheel: false, quiet: false, width: 0.0, marked: HashSet::new(), pages: HashMap::new(), confirm: None, error: None,
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, pointer: None, asked: 0, frames: vec![],
         };
@@ -276,6 +279,7 @@ impl Picker {
                 m.selected = view.select.clone().or(saved.id);
                 m.moved = m.selected.is_some();
                 m.motion.scroll.jump(0.0);
+                m.still = true;
                 m.changing = true;
                 saved.query
             };
@@ -343,6 +347,7 @@ impl Picker {
             let mut m = self.model.borrow_mut();
             if m.changing { return }
             m.confirm = None;
+            m.still = true;
             if m.view.input == Input::Query && m.query_sent.is_none() {
                 m.query_sent = Some(glib::timeout_add_local_once(Duration::from_millis(50), glib::clone!(#[weak] this, move || {
                     this.model.borrow_mut().query_sent = None;
@@ -376,8 +381,10 @@ impl Picker {
             Key::h if vi => self.step(-1),
             Key::n if ctrl => self.step(1),
             Key::p if ctrl => self.step(-1),
-            Key::Page_Down => self.step(columns * 6),
-            Key::Page_Up => self.step(-columns * 6),
+            Key::e if vi => self.leaf(true),
+            Key::y if vi => self.leaf(false),
+            Key::Page_Down => self.leaf(true),
+            Key::Page_Up => self.leaf(false),
             Key::Right if columns > 1 => self.step(1),
             Key::Left if columns > 1 => self.step(-1),
             Key::Tab => {
@@ -443,6 +450,18 @@ impl Picker {
         self.select(to as usize);
     }
 
+    /// Moves by as much as is visible, in the same column. Rows can have different heights
+    fn leaf(self: &Rc<Self>, down: bool) {
+        let to = {
+            let m = self.model.borrow();
+            let Some(at) = m.position() else { return };
+            let (from, page) = (m.places[at], m.tall() + GAP - 1.0);
+            if down { m.places.iter().position(|r| r.x == from.x && r.y >= from.y + page).unwrap_or(m.places.len() - 1) }
+            else { m.places.iter().rposition(|r| r.x == from.x && r.y <= from.y - page).unwrap_or(0) }
+        };
+        self.select(to);
+    }
+
     fn select(self: &Rc<Self>, to: usize) {
         {
             let mut m = self.model.borrow_mut();
@@ -451,6 +470,8 @@ impl Picker {
             let before = m.position();
             if m.selected.as_ref() == Some(&id) && m.confirm.is_none() { return }
             (m.selected, m.moved, m.confirm, m.wheel) = (Some(id), true, None, false);
+            m.still = false;
+            for cell in m.cells.values() { cell.root.remove_css_class("still") }
             m.follow();
             m.turn += if Some(to) > before { 0.12 } else { -0.12 };
         }
@@ -642,9 +663,12 @@ impl Picker {
                 m.cells.insert(id.clone(), cell);
             }
             let cell = m.cells.get_mut(id).expect("cell");
+            if fresh || m.still { cell.root.add_css_class("still") }
             if fresh {
                 // Not animated from what it was before
                 cell.root.set_visible(true);
+                cell.off.iter_mut().for_each(|s| s.jump(0.0));
+            } else if m.still {
                 cell.off.iter_mut().for_each(|s| s.jump(0.0));
             } else if cell.at != at && animated() && kind != Kind::Grid {
                 // From nearby at most. Rows that cross the whole list are only noise
@@ -652,7 +676,7 @@ impl Picker {
             }
             cell.at = at;
             if fresh || cell.version != item.version { cell.version = item.version; cell.bind(&item.row, m.view.lines, columns > 1, m.marked.contains(id), &self.images) }
-            if fresh || cell.root.has_css_class("selected") != on { cell.select(on, !fresh) }
+            if fresh || cell.root.has_css_class("selected") != on { cell.select(on, !fresh && !m.still) }
             for (class, on) in [("tl", p == 0), ("tr", p + 1 == columns.min(all)), ("bl", p == (all - 1) / columns * columns), ("br", p + 1 == all)] {
                 if cell.root.has_css_class(class) != on { if on { cell.root.add_css_class(class) } else { cell.root.remove_css_class(class) } }
             }

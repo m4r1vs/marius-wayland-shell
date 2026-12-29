@@ -62,3 +62,6 @@ stage { border-radius: 32px; }
 .cell { border-radius: 16px; transition: border-radius var(--corners), background-color 100ms; }
 .cell .sign { font-size: 48px; }
 .cell.selected { border-radius: 38px 38px 38px 8px; }
+
+/* After typing, see picker.rs */
+.still, .still * { transition: none; }

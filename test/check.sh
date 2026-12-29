@@ -27,6 +27,8 @@ programs() {
   bg 'printf "%s\n" one two | $1 pick'; combo esc; ok "cancelled: no output" "$(out)" ""; ok "cancelled: exit code" "$(code)" 1
   bg 'printf "%s\n" one two three | $1 pick --multi'; combo tab; combo down; combo tab; combo enter; ok "several rows" "$(out | paste -sd,)" "one,three"
   bg 'printf "%s\n" one two three | $1 pick'; combo ctrl+j; combo alt+j; combo ctrl+k; combo enter; ok "ctrl and alt with j and k" "$(out)" two
+  bg 'seq 1 30 | $1 pick'; combo ctrl+e; combo alt+e; combo ctrl+y; combo enter; ok "a page down with ctrl+e and alt+e, up with ctrl+y" "$(out)" 8
+  bg 'seq 1 10 | $1 pick'; combo ctrl+e; combo ctrl+e; combo enter; ok "a page stops at the end" "$(out)" 10
   bg '$1 pick --secret --placeholder Password'; key 'pass"\word'; shot secret; combo enter; ok "a password" "$(out)" 'pass"\word'
   bg '{ echo row1; echo row2; sleep 1.2; echo row3; sleep 3; } | $1 pick'; combo down 1.3; combo enter; ok "rows that come later keep the selection" "$(out)" row2
   bg '$1 run '"$W/test/odd.sh"; combo enter; out >/dev/null; ok "unknown messages and fields are skipped" "$(in_box 'cat /tmp/sbx/event')" '{"pick":{"id":"x","action":"open"}}'
