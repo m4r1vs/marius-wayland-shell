@@ -6,7 +6,8 @@ part() {
   [ "$bad" = 0 ] || return
   opens() { [ -z "$(state menu)" ] || combo esc; in_box "rm -f $calls"; in_box '$1 menu ssh'; sleep "${1:-0.7}"; }
   ran() { in_box "cat $calls 2>/dev/null" | jq -r '.[1:] | join("|")' | paste -sd,; }
-  settings() { jq -n --arg fake "$FAKE/record" --arg config "$dir/$1" '{ssh: ({terminal: [$fake, "--title=ssh {host}", "-e"], remote: "exec \"$SHELL\" -l", plainHosts: ["windows", "windows.local"]} + (if $config == "/tmp/sbx/ssh/" then {} else {configFile: $config} end))}' >"$CONF/settings.json"; }
+  # Only its own part: the commands of the power menu stay the fakes that try.sh has written
+  settings() { jq --arg fake "$FAKE/record" --arg config "$dir/$1" '.ssh = ({terminal: [$fake, "--title=ssh {host}", "-e"], remote: "exec \"$SHELL\" -l", plainHosts: ["windows", "windows.local"]} + (if $config == "/tmp/sbx/ssh/" then {} else {configFile: $config} end))' "$CONF/settings.json" >"$CONF/new"; mv "$CONF/new" "$CONF/settings.json"; }
   cat >"$out/config" <<HOSTS
 # Comments, quotes, patterns and other files
 Include $dir/more-*
@@ -42,14 +43,16 @@ HOSTS
   opens; key 192.168; combo enter; ok "ssh: addresses are not searched" "$(ran)" ""; shot ssh-unknown; ok "ssh: the window says that it does not know it" "$(state menu)" ssh
   key -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace; key attic; combo enter 0.6; ok "ssh: and goes on" "$(ran | cut -d'|' -f1)" "--title=ssh attic"
   opens; key "sbx-"; combo enter; ok "ssh: this machine itself is not offered" "$(ran)" ""; combo esc; ok "ssh: Esc does nothing" "$(ran)$(state menu)" ""
-  opens; combo ctrl+e; combo ctrl+y; combo enter 0.6; ok "ssh: pages" "$(ran | cut -d'|' -f1)" "--title=ssh studio"
   opens 2.9; shot ssh-slow; ok "ssh: a host that does not answer holds up nothing" "$(state menu)" ssh; combo esc
   for i in {01..60}; do echo "Host machine-$i"; echo "machine-$i user-$i machine-$i.example.org" >>"$out/many.answers"; done >"$out/many"
-  settings many; opens; combo ctrl+e; combo down; combo right; sleep 0.5; shot ssh-many; key 47; combo enter 0.6; ok "ssh: many hosts" "$(ran | cut -d'|' -f1)" "--title=ssh machine-47"
+  settings many; opens; combo ctrl+e; combo enter 0.6; ok "ssh: ctrl+e is a page down" "$(ran | cut -d'|' -f1)" "--title=ssh machine-22"
+  opens; combo ctrl+e; combo down; combo ctrl+y; combo enter 0.6; ok "ssh: ctrl+y is one up" "$(ran | cut -d'|' -f1)" "--title=ssh machine-04"
+  opens; combo ctrl+e; combo down; combo right; sleep 0.5; shot ssh-many; key 47; combo enter 0.6; ok "ssh: many hosts" "$(ran | cut -d'|' -f1)" "--title=ssh machine-47"
   settings ""; opens; shot ssh-empty; combo enter; ok "ssh: without hosts nothing happens" "$(ran)$(state menu)" ssh
   jq '.ssh.terminal = "foot"' "$CONF/settings.json" >"$CONF/new"; mv "$CONF/new" "$CONF/settings.json"; opens; shot ssh-wrong; ok "ssh: with wrong settings the window says so" "$(state menu)" ssh
   local bell; bell=$("$S" spawn "$box" -- "$PY" -m dbusmock --session -t notification_daemon -l /tmp/sbx/notes 2>/dev/null); sleep 0.8
   settings config; jq '.ssh.terminal = ["/does/not/exist"]' "$CONF/settings.json" >"$CONF/new"; mv "$CONF/new" "$CONF/settings.json"
   opens; combo enter 0.6; ok "ssh: a terminal that is not there is told" "$(in_box 'cat /tmp/sbx/notes' | grep -c '"Could not open a terminal" "/does/not/exist: ')" 1
   "$S" kill "$box" "$bell"
+  ok "ssh: the commands of the power menu were fakes all the time" "$(jq -r '.power | [.lock, .suspend, .hibernate, .shutdown, .reboot, .firmware] | map(.[0]) | unique | .[]' "$CONF/settings.json")" "$FAKE/record"
 }

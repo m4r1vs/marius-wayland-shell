@@ -73,5 +73,6 @@ part() {
 
   settings '.power.extra = 1'; jq '.power.lock = "lock"' "$CONF/settings.json" >"$CONF/new"; mv "$CONF/new" "$CONF/settings.json"
   opens; shot power-wrong; combo enter; combo enter; ok "power: with wrong settings there is nothing to choose" "$(ran)$(state menu)" power; combo esc
-  ok "power: the stubs of systemctl, loginctl and hyprlock were never needed" "$(grep -cE '^(systemctl|loginctl|hyprlock|swaylock)' "$stubs" 2>/dev/null || true)" "$([ -e "$stubs" ] && echo 0)"
+  # The first line shows that a call would be there
+  in_box 'dbus-update-activation-environment this-is-seen'; ok "power: the stubs of systemctl, loginctl and hyprlock were never needed" "$(cat "$stubs")" "dbus-update-activation-environment this-is-seen"
 }
