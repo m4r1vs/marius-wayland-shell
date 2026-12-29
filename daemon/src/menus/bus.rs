@@ -1,7 +1,6 @@
 //! D-Bus for menus. A menu makes a `Pump` in its thread and gets everything through it: what the user does, signals,
 //! calls to objects of its own, and the ends of its jobs. Calls here block, so those that take long belong into a job.
 //! What is in a call is never logged, as it can be a password.
-#![allow(dead_code)] // Until the menus that use it are there
 use async_channel::{Receiver, Sender, unbounded};
 use gtk4::{gio, glib::{self, Variant}, prelude::*};
 use protocol::FromShell;
@@ -59,9 +58,6 @@ pub fn call(bus: &gio::DBusConnection, dest: &str, path: &str, interface: &str, 
 pub fn get(bus: &gio::DBusConnection, dest: &str, path: &str, interface: &str, property: &str) -> Answer<Variant> {
     let answer = call(bus, dest, path, "org.freedesktop.DBus.Properties", "Get", Some(&(interface, property).to_variant()), SHORT)?;
     Ok(plain(answer.child_value(0)))
-}
-pub fn all(bus: &gio::DBusConnection, dest: &str, path: &str, interface: &str) -> Answer<Properties> {
-    Ok(properties(&call(bus, dest, path, "org.freedesktop.DBus.Properties", "GetAll", Some(&(interface,).to_variant()), SHORT)?.child_value(0)))
 }
 pub fn set(bus: &gio::DBusConnection, dest: &str, path: &str, interface: &str, property: &str, value: &Variant) -> Answer<()> {
     call(bus, dest, path, "org.freedesktop.DBus.Properties", "Set", Some(&(interface, property, value).to_variant()), SHORT).map(|_| ())
@@ -158,7 +154,9 @@ impl<J: Send + 'static> Pump<J> {
         Ok(Keep { _signals: vec![], object: Some((bus.clone(), id)) })
     }
 
-    /// Something that takes long, in a thread and with a connection of its own. It goes on if the window is closed
+    /// Something that takes long, in a thread and with a connection of its own. It goes on if the window is closed.
+    /// Some services look at who calls: BlueZ asks the agent and keeps the discovery of that connection. For these, take a
+    /// clone of the one of the menu into the job
     pub fn job(&self, f: impl FnOnce(Answer<gio::DBusConnection>) -> J + Send + 'static) {
         let done = self.jobs.0.clone();
         thread::spawn(move || { let _ = done.try_send(f(system())); });

@@ -1,5 +1,5 @@
 //! The hosts of the SSH configuration
-use super::{notify::notify, run};
+use super::{notify::{Urgency, notify}, run};
 use crate::server::Backend;
 use gtk4::glib;
 use protocol::*;
@@ -227,7 +227,7 @@ fn menu(window: &Backend, home: &Path, own: &str) {
         window.send(ToShell::Close(Empty {}));
         // The terminal gets the focus only once the menu has given it up
         while window.next().is_some_and(|event| !matches!(event, FromShell::Closed(_))) {}
-        if let Err(error) = run::start(&settings.command(&host, home), &format!("ssh {host}")) { notify("Could not open a terminal", &error.to_string(), "dialog-error", false) }
+        if let Err(error) = run::start(&settings.command(&host, home), &format!("ssh {host}")) { notify("Could not open a terminal", &error.to_string(), "dialog-error", Urgency::Normal) }
     });
 }
 

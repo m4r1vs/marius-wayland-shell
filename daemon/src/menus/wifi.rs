@@ -3,7 +3,7 @@
 //!
 //! A password comes from the field, goes to NetworkManager over D-Bus and is forgotten. It must not get into an argument,
 //! a file, the log or a text that is shown, so it is a `Secret` on its way, and errors that quote it are replaced.
-use super::{bluetooth::{REASON, brief, lines, turns}, bus::{self, *}, notify::notify};
+use super::{bluetooth::{REASON, brief, turns}, bus::{self, *}, notify::{self, Urgency}};
 use crate::server::Backend;
 use gtk4::{gio, glib::{Variant, variant::ObjectPath}, prelude::*};
 use protocol::*;
@@ -444,7 +444,7 @@ impl Menu {
     }
 
     /// Without NetworkManager the page itself says why nothing works
-    fn fail(&mut self, text: String) { if self.closed { self.orders.push(Order::Notify { text, good: false }) } else if !matches!(self.service, Service::Gone(_)) { self.out.push(ToShell::Error(Failure { text: lines(&text) })) } }
+    fn fail(&mut self, text: String) { if self.closed { self.orders.push(Order::Notify { text, good: false }) } else if !matches!(self.service, Service::Gone(_)) { self.out.push(ToShell::Error(Failure { text })) } }
     /// Connecting did not work. The notification has nothing around it that says what this is about
     fn failed(&mut self, network: &Network, why: &str) {
         let name = name(&network.ssid);
@@ -696,7 +696,10 @@ pub fn wifi(window: &Backend) {
             for order in std::mem::take(&mut menu.orders) {
                 match order {
                     Order::Quit => return,
-                    Order::Notify { text, good } => notify("Wi-Fi", &text, if good { "network-wireless" } else { "network-wireless-offline" }, false),
+                    Order::Notify { text, good } => {
+                        let (icon, urgency) = if good { ("network-wireless", Urgency::Low) } else { ("network-wireless-offline", Urgency::Normal) };
+                        notify::brief("wifi", "Wi-Fi", &text, icon, urgency);
+                    }
                     order => { jobs += 1; pump.job(move |bus| work(order, bus)) }
                 }
             }

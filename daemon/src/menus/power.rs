@@ -1,5 +1,5 @@
 //! Turn the machine off and what is like it
-use super::{bus::{self, Answer, Happened, Pump}, notify::notify, run};
+use super::{bus::{self, Answer, Happened, Pump}, notify::{Urgency, notify}, run};
 use crate::server::Backend;
 use gtk4::gio;
 use protocol::*;
@@ -75,7 +75,7 @@ fn row(entry: &Entry, off: bool) -> Row {
 fn view(rows: usize) -> View {
     View {
         id: "main".into(), layout: Layout::Tiles, columns: if rows > 6 { 4 } else { 3 }, search: Search::Title, placeholder: Some("Power Menu…".into()), icon: Icon::name("shutdown"),
-        // Only for the words, as the panel is empty otherwise. Text is no command, so nothing is done with it
+        // Only for the words. Text is no command, so nothing is done with it
         other: Some(Other::new("none", "Nothing matches", When::Nomatch)), ..Default::default()
     }
 }
@@ -144,7 +144,7 @@ fn menu(window: &Backend, pump: &Pump<(&'static str, bool)>, logind: &'static st
     tests::only_fakes(entry);
     // What ends the session can first wait for programs to end, and only then the real command can fail
     let limit = Duration::from_secs(if entry.wrap || !entry.keeps_session { 20 } else { 5 });
-    if let Some(error) = run::attempt(&entry.run, &entry.title, limit) { notify(&complaint(entry), &error, "dialog-error", true) }
+    if let Some(error) = run::attempt(&entry.run, &entry.title, limit) { notify(&complaint(entry), &error, "dialog-error", Urgency::Critical) }
 }
 
 #[cfg(test)]
@@ -288,7 +288,7 @@ mod tests {
         menu.pick("main", "suspend", "run");
         menu.expect("the end", |m| matches!(m, ToShell::Close(_)));
         assert_eq!(menu.log().matches(r#""columns":"#).count(), 1);
-        assert_eq!(ids(menu.log().lines().filter(|l| l.starts_with(r#"{"set":"#)).last().map(|l| serde_json::from_str(l).expect("rows")).expect("rows")), LAST);
+        assert_eq!(ids(menu.log().lines().filter(|l| l.starts_with(r#"{"set":"#)).next_back().map(|l| serde_json::from_str(l).expect("rows")).expect("rows")), LAST);
         assert_eq!(calls(&file), "");
     }
 

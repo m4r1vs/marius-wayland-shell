@@ -1,7 +1,7 @@
 //! Devices of BlueZ. `Menu` knows what BlueZ has and what the user looks at, and makes the whole page from that again after
 //! each change, so a page is never older than the last signal. It does nothing itself: what is to be done are `Order`s,
 //! which `bluetooth` carries out in threads, as all of them can take long.
-use super::{bus::{self, *}, notify::notify, run};
+use super::{bus::{self, *}, notify::{self, Urgency}, run};
 use crate::server::Backend;
 use gtk4::{gio, glib::{self, variant::ObjectPath}, prelude::*};
 use protocol::*;
@@ -126,18 +126,6 @@ pub(super) fn brief(text: &str, most: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= most { text } else { format!("{}…", text.chars().take(most - 1).collect::<String>().trim_end()) }
 }
-/// In lines that fit into the window, which becomes as wide as the longest one of an error otherwise
-pub(super) fn lines(text: &str) -> String {
-    let (mut all, mut room) = (String::new(), LINE);
-    for word in text.split(' ') {
-        let long = word.chars().count();
-        if !all.is_empty() && room < long + 1 { all.push('\n'); room = LINE } else if !all.is_empty() { all.push(' '); room -= 1 }
-        all.push_str(word);
-        room = room.saturating_sub(long);
-    }
-    all
-}
-const LINE: usize = 84;
 /// With the longest usual reason this is still one line in the window
 const NAME: usize = 28;
 pub(super) const REASON: usize = 100;
@@ -414,7 +402,7 @@ impl Menu {
     }
 
     /// In the window, or as a notification if that is gone. Without BlueZ the page itself says why nothing works
-    fn fail(&mut self, text: String) { if self.closed { self.orders.push(Order::Notify(text)) } else if !self.gone() { self.out.push(ToShell::Error(Failure { text: lines(&text) })) } }
+    fn fail(&mut self, text: String) { if self.closed { self.orders.push(Order::Notify(text)) } else if !self.gone() { self.out.push(ToShell::Error(Failure { text })) } }
 
     // ---- What the user does
 
@@ -742,7 +730,7 @@ pub fn bluetooth(window: &Backend) {
                     // The end of the pairing itself says how it went
                     Order::CancelPairing(path) => { thread::spawn(move || call(&ours, BLUEZ, &path, DEVICE, "CancelPairing", None, SHORT)); continue }
                     Order::Answer(reply) => { if let Some(call) = waiting.take() { respond(&call, reply) } continue }
-                    Order::Notify(text) => { notify("Bluetooth", &text, "bluetooth", false); continue }
+                    Order::Notify(text) => { notify::brief("bluetooth", "Bluetooth", &text, "bluetooth", Urgency::Normal); continue }
                 };
                 jobs += 1;
                 pump.job(job);
@@ -1076,10 +1064,6 @@ mod tests {
         let long = reason(&fault("Failed", &"no luck\n".repeat(200)));
         assert!(long.chars().count() <= REASON && long.starts_with("no luck no luck") && long.ends_with('…'), "{long}");
         assert_eq!((brief("a b", 3), brief("a bc", 3)), ("a b".into(), "a…".into()));
-        menu.fail(format!("Could not connect to {}: {long}", brief(&"Name ".repeat(50), NAME)));
-        let all = told(&mut menu);
-        assert!(error(&all).is_some_and(|text| text.lines().count() == 2 && text.lines().all(|line| line.chars().count() <= LINE)), "{all:?}");
-        assert_eq!((lines("a b"), lines(&format!("a {} b", "w".repeat(LINE)))), ("a b".into(), format!("a\n{}\nb", "w".repeat(LINE))));
     }
 
     #[test]

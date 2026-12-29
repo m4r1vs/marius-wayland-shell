@@ -1,5 +1,4 @@
 //! Programs that menus start
-#![allow(dead_code)] // Until power and ssh are there
 use gtk4::{gio, glib, prelude::*};
 use std::{env, fs, io::{self, Read, Seek, Write}, os::unix::{fs::OpenOptionsExt, process::CommandExt}, path::PathBuf, process::{Child, Command, Output, Stdio}, sync::atomic::{AtomicU32, Ordering}, thread, time::{Duration, Instant}};
 
