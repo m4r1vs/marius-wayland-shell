@@ -1,0 +1,9 @@
+#!/bin/sh
+# In the place of a program that must not run in a test. Writes one line with its name and arguments, as JSON, to
+# $RECORD or to `calls` in the runtime directory. A copy or link with another name is that program:
+# FAIL='some text' makes it fail with that text
+file=${RECORD:-$XDG_RUNTIME_DIR/calls}
+name=$(basename "$0")
+if command -v jq >/dev/null; then line=$(jq -nc '$ARGS.positional' --args -- "$name" "$@"); else line="$name $*"; fi
+printf '%s\n' "$line" >>"$file"
+[ -z "${FAIL:-}" ] || { printf '%s\n' "$FAIL" >&2; exit 1; }

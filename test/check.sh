@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# Drives the real window with keys. check.sh runs all parts at once, each in a sandbox of its own
-W=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); S=$W/sandbox/sandbox.sh; B=$W/target/release/wayland-shell
+# Drives the real window with keys. check.sh runs all parts at once, each in a sandbox of its own, check.sh PART… only
+# those. MODE=dark does it in dark, BOX is the start of the names of the sandboxes. Pictures are in shots/.
+# A part is a function below, or `part() { … }` in a file of its own, test/PART.sh, that is found by itself and can use
+# all functions below. What it needs from the dev shell goes into the sandbox by its path: "$PY" is a python with
+# dbusmock, "$FAKE" is test/fake-bin. in_box has both, and the private bus as the system bus: made up services are started
+# with it before the menu opens, like `in_box '"$PY" -m dbusmock --system NAME PATH INTERFACE >/dev/null 2>&1 &'`. settings.json is read at each opening, so a part writes "$CONF/settings.json".
+W=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); S=$W/sandbox/sandbox.sh; B=$W/target/release/wayland-shell; export BOX=${BOX:-check${MODE:+-$MODE}}
 [ -n "${WAYLAND_SHELL_EMOJI:-}" ] || exec nix develop "$W" -c "$0" "$@"
-if [ $# = 0 ]; then
+if [ "${1:-}" != --in ]; then
+  parts=("$@"); [ $# -gt 0 ] || mapfile -t parts < <(printf '%s\n' programs shell grid clipboard launcher plugins; grep -l '^part() {' "$W"/test/*.sh | sed 's|.*/||; s/\.sh$//' | grep -vx check)
   (cd "$W" && cargo build --release) || exit
   "$S" list >/dev/null; jobs=(); logs=$(mktemp -d)
-  for part in programs shell grid clipboard launcher; do
-    ("$W/test/restart.sh" "check-$part" && "$0" "$part"; code=$?; NAME=check-$part "$W/test/try.sh" stop >/dev/null; exit $code) >"$logs/$part" 2>&1 & jobs+=($!)
+  for part in "${parts[@]}"; do
+    ("$W/test/restart.sh" "$BOX-$part" && "$0" --in "$part"; code=$?; NAME=$BOX-$part "$W/test/try.sh" stop >/dev/null; exit $code) >"$logs/$part" 2>&1 & jobs+=($!)
   done
   bad=0; for job in "${jobs[@]}"; do wait "$job" || bad=1; done
   cat "$logs"/*; rm -r "$logs"; exit $bad
 fi
-box=check-$1; mkdir -p "$W/shots"; bad=0 extra=()
+part=$2 box=$BOX-$2; SHOTS=$W/shots${MODE:+/$MODE}; PY=$(command -v python3); FAKE=$W/test/fake-bin; CONF=$W/sandbox/run/$box/config/wayland-shell; export PY FAKE CONF
+mkdir -p "$SHOTS"; bad=0 extra=()
 ok() { if [ "$2" == "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got <$2>, wanted <$3>"; bad=1; fi; }
-in_box() { "$S" exec "$box" -e CLIPHIST_DB_PATH=/tmp/clip.db "${extra[@]}" -- bash -c "$1" _ "$B"; }
+in_box() { "$S" exec "$box" -e DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/sbx/bus -e PY="$PY" -e FAKE="$FAKE" -e CLIPHIST_DB_PATH=/tmp/clip.db "${extra[@]}" -- bash -c "$1" _ "$B"; }
 key() { "$S" key "$box" "$@" >/dev/null; sleep 0.25; }; combo() { "$S" combo "$box" "$1" >/dev/null; sleep "${2:-0.3}"; }
-shot() { "$S" shot "$box" "$W/shots/$1.png" >/dev/null 2>&1; }
+shot() { "$S" shot "$box" "$SHOTS/$1.png" >/dev/null 2>&1; }
 bg() { in_box "rm -f /tmp/sbx/code"; in_box "($1) >/tmp/sbx/out 2>/tmp/sbx/err; echo \$? >/tmp/sbx/code.new; mv /tmp/sbx/code.new /tmp/sbx/code" & sleep 0.6; }
 out() { in_box "for i in {1..60}; do [ -e /tmp/sbx/code ] && break; sleep 0.05; done; cat /tmp/sbx/out"; }; code() { in_box 'cat /tmp/sbx/code'; }
 state() { in_box '$1 get' | jq -r ".states.$1"; }
@@ -37,6 +44,10 @@ programs() {
   extra=(-e SECRET_TOKEN=abc); in_box 'cd /tmp; $1 menu env first "second third"'; extra=(); sleep 0.3; key SECRET; combo enter; combo esc; ok "and no others" "$(in_box 'grep -c SECRET_TOKEN /tmp/events')" 0
 }
 shell() {
+  # Each of these has a file of its own that says when it is ready
+  for menu in power ssh bluetooth wifi; do
+    grep -q 'pub const READY: bool = true' "$W/daemon/src/menus/$menu.rs" || ok "$menu is not offered before it is ready" "$(in_box "\$1 menu $menu 2>&1; echo \$?" | paste -sd' ')" "wayland-shell: there is no menu $menu 2"
+  done
   in_box '$1 menu nothing 2>/tmp/sbx/err; echo $? >/tmp/sbx/code'; ok "a menu that does not exist" "$(code)" 2
   in_box 'for i in {1..24}; do $1 menu clipboard; sleep 0.0$((i % 10)); done; $1 get >/dev/null'; ok "survives being opened again and again" "$?" 0; sleep 0.3; [ -z "$(state menu)" ] || combo esc
   in_box '$1 menu broken'; sleep 0.4; shot broken; combo esc
@@ -68,7 +79,62 @@ clipboard() {
   typed clipboard; key DBE99B; combo enter 0.8; combo enter 0.3; ok "clipboard: pasted into the window below" "$(in_box 'cat /tmp/sbx/typed')" "#DBE99B"
   in_box '$1 menu search'; sleep 0.5; key zzz; combo enter 0.5; ok "launcher: starts a program" "$(in_box 'grep -c ^HOME= /tmp/sbx/launched')" 1; ok "launcher: without the variables of the shell" "$(in_box 'grep -cE "^(WAYLAND_SHELL_|GDK_PIXBUF_MODULE_FILE)" /tmp/sbx/launched')" 0
   in_box '$1 menu search'; sleep 0.5; shot search; combo down; combo down 0.4; shot search-moved; combo esc
-  in_box '$1 menu bluetooth'; sleep 0.8; shot bluetooth; combo esc
+  in_box '$1 menu devices'; sleep 0.8; shot devices; combo esc
+}
+# What a plugin can send, with the pages of demo/src/bin/menu-pages-demo.rs, which write down what they get
+plugins() {
+  local d=$W/sandbox/run/$box/rt/pictures i; mkdir -p "$d"
+  for i in {1..11}; do magick -size 688x388 "plasma:hsl($((i * 33)),50%,45%)-hsl($((i * 33 + 60)),60%,75%)" "$d/wall-$i.jpg"; done
+  magick -size 256x256 xc:none -fill '#d9774b' -draw 'circle 128,140 128,30' -fill white -draw 'circle 95,120 95,102 circle 160,120 160,102' "$d/face.png"
+  page() { [ -z "$(state menu)" ] || combo esc; in_box '$1 menu pages '"$1"; sleep "${2:-0.5}"; }
+  # All that was picked since the page was opened, as `ID ACTION TEXT`
+  picked() { in_box 'cat /tmp/sbx/events' | jq -r '.pick // empty | "\(.id // "-") \(.action) \(.query // "")" | rtrimstr(" ")' | paste -sd,; }
+  told() { in_box 'cat /tmp/sbx/events' | jq -r ".$1 // empty | \"\(.view) \(.text // \"\")\"" | paste -sd,; }
+  same() { "$S" diff "$SHOTS/$1.png" "$SHOTS/$2.png" 0.1 >/dev/null; echo $?; }
+
+  page search; key 300; combo enter; ok "search title: a hint is not found" "$(picked)" ""; key -k BackSpace -k BackSpace -k BackSpace; key red; combo enter; ok "search title: keywords are" "$(picked)" "warm open red"
+  page query; key 7; ok "query: the text is there, and only what is typed is told" "$(told query)" "q1 42 7"; combo enter; key 1; ok "query: an empty one clears the field" "$(told query)" "q1 42 7,q1 1"
+  combo down; combo enter; key 3; ok "query: on a new page" "$(told query)" "q1 42 7,q1 1,q2 7 * 3"
+  key -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace; ok "query: (not back yet)" "$(told back)" ""; key -k BackSpace; ok "query: back from an empty field" "$(told back)" "q2 "
+  page hint; shot hint; page large; shot body-large; page middle; shot body-middle; page long; shot body-long; combo ctrl+e; combo pagedown; shot body-scrolled; ok "body: a long text scrolls" "$(same body-long body-scrolled)" 1
+  combo enter; ok "body: and the selection stays" "$(picked)" "open open"
+  page middle; combo ctrl+e; combo enter; ok "body: with a short one the keys move the rows" "$(picked)" "delete open"
+  page text; shot body-only; combo enter; ok "layout text: no rows" "$(picked)" ""
+  page always; key doc; shot other-always; combo enter; ok "other always: Enter takes the row" "$(picked)" "docs open doc"
+  page always; key doc; combo ctrl+enter; ok "other always: ctrl+enter takes the text" "$(picked)" "- path doc"
+  page always; key doc; combo down; combo enter; ok "other always: it is the last row" "$(picked)" "- path doc"
+  page always; key /tmp/x; combo enter; ok "other always: Enter if nothing matches" "$(picked)" "- path /tmp/x"
+  page always; combo ctrl+enter; ok "other always: not without a text" "$(picked)" "docs open"
+  page cards; shot cards; key 10; shot other-number; combo enter; ok "other number: a number comes before a row with it" "$(picked)" "- level 10"
+  page cards; key "10 %"; combo enter; ok "other number: with a percent sign" "$(picked)" "- level 10 %"
+  page cards; key "kitchen 10"; combo enter; ok "other number: other text finds rows" "$(picked)" "r2 open kitchen 10"
+  page cards; key hall; combo enter; ok "busy: Enter does nothing" "$(picked)" ""
+  page set; shot set; combo right; combo enter; shot set-again; combo enter; ok "set: the selection stays on its row" "$(picked)" "keys open,keys open"
+  page set; combo down; combo down; combo enter; combo enter; ok "set: or next to it if it is gone" "$(picked)" "power open,scan open"
+  page sections; shot sections; combo down; combo right; combo right; combo up; combo enter; ok "sections: up and down between lines that are not full" "$(picked)" "s2 open"
+  page sections; key l; shot sections-typed; combo enter; ok "sections: none while searching" "$(picked)" "l1 open l"
+  page pictures 0.2; shot pictures-first; sleep 0.8; shot pictures; combo down; combo down; combo down 0.5; shot pictures-scrolled; combo enter; ok "pictures: three rows down" "$(picked)" "wall-8.jpg open"
+  page states; shot states; page tiles; shot tiles; page icons; shot icons
+  page danger; combo right; combo enter; shot danger; ok "danger: Enter asks first" "$(picked)" ""; combo left; combo right; combo enter; ok "danger: moving away takes it back" "$(picked)" ""; combo enter; ok "danger: the second time it runs" "$(picked)" "off open"
+  page danger; combo right; combo right; combo enter; shot confirm-plain; combo enter; ok "confirm: without danger" "$(picked)" "wake open"
+  page keys; shot keys; combo alt+f; shot keys-asks; ok "keys: asks first" "$(picked)" ""; combo alt+d; ok "keys: another one runs at once" "$(picked)" "home off"
+  page keys; combo alt+f; combo alt+f; ok "keys: the second time it runs" "$(picked)" "home forget"
+  page notes; shot notes; combo enter; shot note; sleep 2.6; shot note-over; ok "note: is there" "$(same notes note)" 1; ok "note: and goes by itself" "$(same notes note-over)" 0
+  combo enter; key x; key -k BackSpace; shot note-key; ok "note: or with the next key" "$(same notes note-key)" 0
+  page notes; combo down; combo down; shot notes-third; page notes; combo down; combo enter; shot error; combo down; combo enter; shot error-over; ok "error: is there" "$(same notes error)" 1; ok "error: the next try takes it away" "$(same notes-third error-over)" 0
+  page select 1.2; combo enter; ok "select: a row that comes later" "$(picked)" "third open"; combo enter; ok "select: again on the same page" "$(picked)" "third open,first open"
+  page select 0; combo down 1; combo enter; ok "select: not if the user has moved" "$(picked)" "second open"
+  page always; key doc; in_box '$1 menu pages cards'; sleep 0.5; ok "other arguments: the menu begins again" "$(state menu)" pages; combo enter; ok "other arguments: and nothing of the last one is left" "$(picked)" "r1 open"
+  page cards; in_box '$1 menu pages cards'; sleep 0.3; ok "the same arguments close it" "$(state menu)" ""; page cards; in_box '$1 menu pages'; sleep 0.3; ok "and none do" "$(state menu)" ""
+  bg 'printf "%s\n" one two | $1 pick --other "Use it" --json --icon link'; key on; shot pick-other; combo enter; ok "pick --json: a row" "$(out)" '{"id":"one"}'
+  bg 'printf "%s\n" one two | $1 pick --other "Use it" --json'; key on; combo ctrl+enter; ok "pick --json: text" "$(out)" '{"text":"on"}'
+  bg 'printf "%s\n" one two | $1 pick --other "Use it"'; key three; combo enter; ok "pick --other: text" "$(out)" three
+  bg 'printf "%s\n" one two | $1 pick --multi --json'; combo enter; ok "pick --json --multi" "$(out)" '{"ids":["one"]}'
+  in_box 'echo one | WAYLAND_SHELL_SOCKET=/tmp/none "$1" pick 2>/dev/null; echo $? >/tmp/sbx/code'; ok "pick: 2 if there is no shell" "$(code)" 2
+  # Beside the menu, the pointer is over the windows below
+  in_box "foot -F sh -c 'stty raw -echo; printf \"\\033[?1000h\"; dd bs=1 count=3 of=/tmp/sbx/click 2>/dev/null' >/dev/null 2>&1 &"; sleep 1; page cards
+  "$S" ptr "$box" move 960 260 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.2; ok "a click on the menu stays there" "$(in_box 'cat /tmp/sbx/click | wc -c')" 0
+  "$S" ptr "$box" move 60 900 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "a click beside it does not" "$(in_box 'cat /tmp/sbx/click | wc -c')" 3; combo esc
 }
 launcher() {
   local run=$W/sandbox/run/$box today=$(($(date +%s) / 86400)); local used=$run/state/wayland-shell/launches.json; mkdir -p "${used%/*}"
@@ -84,4 +150,8 @@ launcher() {
   echo "{\"qqtool-writer.desktop\":{\"$((today - 60))\":1000000},\"paint-qqtool.desktop\":{\"$((today - 7))\":100}}" >"$used"; ok "launcher: 100 last week come before a million two months ago" "$(start)" "Paint Qqtool"
   echo '{"qqtool.desktop":{' >"$used"; ok "launcher: a damaged history is an empty one" "$(start "paint q")" "Paint Qqtool"; ok "launcher: and is replaced" "$(jq -c . "$used")" "{\"paint-qqtool.desktop\":{\"$today\":1}}"
 }
-"$1"; exit $bad
+if declare -F "$part" >/dev/null; then "$part"; else
+  # shellcheck disable=SC1090
+  source "$W/test/$part.sh"; part
+fi
+exit $bad
