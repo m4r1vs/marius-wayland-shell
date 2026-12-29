@@ -4,7 +4,7 @@ use crate::server::Backend;
 use gtk4::glib;
 use protocol::*;
 use serde::Deserialize;
-use std::{collections::HashSet, fs, io, path::{Path, PathBuf}, sync::atomic::{AtomicBool, AtomicUsize, Ordering}, thread, time::Duration};
+use std::{collections::{HashMap, HashSet}, fs, io, path::{Path, PathBuf}, sync::{Mutex, PoisonError, atomic::{AtomicBool, AtomicUsize, Ordering}}, thread, time::Duration};
 
 /// The menu does not exist until this is true
 pub const READY: bool = true;
@@ -136,7 +136,26 @@ impl<'a> Hosts<'a> {
     }
     /// `x.local` is the same as `x`, so it is not shown next to it. It can still be typed
     fn shown(&self) -> Vec<&String> { self.names.iter().filter(|name| !name.strip_suffix(".local").is_some_and(|short| self.names.iter().any(|n| n == short))).collect() }
+    /// The names for what was typed, the best one first. Each word has to be in them as it is: letters that are only
+    /// somewhere in a name would lead to another machine. A whole name is found even if it is not shown
+    fn found(&self, text: &str) -> Vec<&String> {
+        let (shown, lower) = (self.shown(), text.to_lowercase());
+        let place = |name: &String| {
+            if name == text { return Some(0) }
+            let own = name.to_lowercase();
+            if own == lower { return Some(1) }
+            if !shown.contains(&name) { return None }
+            lower.split_whitespace().map(|word| own.find(word).map(|at| if at == 0 { 0 } else if own[..at].ends_with(char::is_alphanumeric) { 2 } else { 1 })).sum::<Option<usize>>().map(|sum| sum + 2)
+        };
+        let mut found: Vec<(usize, &String)> = self.names.iter().filter_map(|name| Some((place(name)?, name))).collect();
+        found.sort_by_key(|(place, _)| *place);
+        found.into_iter().map(|(_, name)| name).collect()
+    }
 }
+
+/// `text` is what was typed when the row was found. It comes back as the action, and so says whether the rows were still
+/// those of an older text when the user pressed Enter
+fn row(host: &str, hint: Option<&String>, text: &str) -> Row { Row { hint: hint.cloned(), actions: vec![Action::new(text, "Connect")], ..Row::new(host, host) } }
 
 /// `user@hostname`, from what `ssh -G` says
 fn target(answer: &str) -> Option<String> {
@@ -147,7 +166,7 @@ fn target(answer: &str) -> Option<String> {
 pub fn ssh(window: &Backend) { menu(window, &glib::home_dir(), &glib::host_name()) }
 
 fn menu(window: &Backend, home: &Path, own: &str) {
-    let mut view = View { id: "main".into(), columns: 3, search: Search::Title, placeholder: Some("SSH into a Remote…".into()), icon: Icon::name("terminal"), ..Default::default() };
+    let mut view = View { id: "main".into(), columns: 3, input: Input::Query, placeholder: Some("SSH into a Remote…".into()), icon: Icon::name("terminal"), ..Default::default() };
     let show = |view: &View| { window.send(ToShell::View(Box::new(view.clone()))); };
     let fail = |text: String| { window.send(ToShell::Error(Failure { text })); };
     let settings = match Settings::read(&window.settings) {
@@ -163,27 +182,42 @@ fn menu(window: &Backend, home: &Path, own: &str) {
     let shown = hosts.shown();
     if shown.is_empty() { view.empty = Some(format!("No hosts in {name}")) } else { view.other = Some(Other::new("typed", "Not in the list", When::Nomatch)) }
     show(&view);
-    window.send(ToShell::Rows(shown.iter().map(|host| Row::new(*host, *host)).collect()));
+    window.send(ToShell::Rows(shown.iter().map(|host| row(host, None, "")).collect()));
     if !shown.is_empty() { view.busy = true; show(&view) } else { window.send(ToShell::Done(Empty {})); }
 
-    let (next, left, closed) = (AtomicUsize::new(0), AtomicUsize::new(shown.len()), AtomicBool::new(false));
+    // Those that are not shown come last. Rows are sent again while typing, so what is known of them is kept. Nothing is
+    // sent without the lock, or a hint could be for rows that are not there yet
+    let all: Vec<&String> = shown.iter().copied().chain(hosts.names.iter().filter(|name| !shown.contains(name))).collect();
+    let hints: Mutex<HashMap<&String, String>> = Mutex::default();
+    let (next, left, closed) = (AtomicUsize::new(0), AtomicUsize::new(all.len()), AtomicBool::new(false));
     thread::scope(|scope| {
         // Only ssh itself knows where a host leads to, with all patterns and `Match`. The rows do not wait for it
-        for _ in 0..JOBS.min(shown.len()) {
-            scope.spawn(|| while let Some(host) = shown.get(next.fetch_add(1, Ordering::Relaxed)) {
+        for _ in 0..JOBS.min(all.len()) {
+            scope.spawn(|| while let Some(host) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
                 if closed.load(Ordering::Relaxed) { return }
                 let answer = run::run(&settings.ssh(home, &["-G", "--", host]), b"", LIMIT).ok().filter(|o| o.status.success());
-                if let Some(hint) = answer.and_then(|o| target(&String::from_utf8_lossy(&o.stdout))) { window.send(ToShell::Update(Update { id: host.to_string(), hint: Some(hint), ..Default::default() })); }
+                if let Some(hint) = answer.and_then(|o| target(&String::from_utf8_lossy(&o.stdout))) {
+                    let mut hints = hints.lock().unwrap_or_else(PoisonError::into_inner);
+                    hints.insert(host, hint.clone());
+                    window.send(ToShell::Update(Update { id: host.to_string(), hint: Some(hint), ..Default::default() }));
+                }
                 if left.fetch_sub(1, Ordering::Relaxed) == 1 { window.send(ToShell::Done(Empty {})); }
             });
         }
         let host = loop {
             match window.next() {
                 None | Some(FromShell::Closed(_)) => break None,
+                Some(FromShell::Query(typed)) => {
+                    let (text, hints) = (typed.text.trim(), hints.lock().unwrap_or_else(PoisonError::into_inner));
+                    window.send(ToShell::Set(hosts.found(text).into_iter().map(|host| row(host, hints.get(host), text)).collect()));
+                }
                 Some(FromShell::Pick(pick)) => {
-                    let wanted = if pick.id.is_empty() { pick.query.trim() } else { &pick.id };
-                    if hosts.names.iter().any(|name| name == wanted) { break Some(wanted.to_string()) }
-                    fail(format!("Unknown host: {wanted}"));
+                    // Enter can be faster than the rows for what was typed. Then the text counts, not the row that was there
+                    let text = pick.query.trim();
+                    let found = hosts.found(text);
+                    let chosen = found.iter().find(|host| ***host == pick.id && pick.action == text).or(found.first());
+                    if let Some(host) = chosen { break Some(host.to_string()) }
+                    fail(format!("Unknown host: {text}"));
                 }
                 _ => {}
             }
@@ -243,6 +277,21 @@ mod tests {
         assert!(Hosts::of(&home, &home, "x").is_err());
     }
 
+    /// Enter opens the first one, so it must never be a machine that was not meant
+    #[test]
+    fn hosts_for_a_text() {
+        let home = home();
+        let all = ["printer.local", "pi", "pi.local", "nas", "nas.local", "nas.localnet.example", "db-main", "main", "Box", "box", "two words", "words"];
+        let hosts = Hosts { home: &home, own: "thishost", read: HashSet::new(), names: argv(&all) };
+        for (text, wanted) in [
+            ("", "printer.local pi nas nas.localnet.example db-main main Box box two words words"),
+            // Known, but not shown, and letters of another one
+            ("pi.local", "pi.local"), ("PI.LOCAL", "pi.local"), ("nas.local", "nas.local nas.localnet.example"), ("nas.loc", "nas.localnet.example"), ("pi.loc", ""),
+            ("pte", ""), ("ns", ""), ("pi", "pi"), ("in", "printer.local db-main main"), ("main", "main db-main"), ("LOCAL", "printer.local nas.localnet.example"),
+            ("box", "box Box"), ("Box", "Box box"), ("main db", "db-main"), ("two words", "two words"), ("words", "words two words"), ("main x", ""),
+        ] { assert_eq!(hosts.found(text).into_iter().map(String::as_str).collect::<Vec<_>>().join(" "), wanted, "{text}") }
+    }
+
     #[test]
     fn where_it_leads() {
         assert_eq!(target("host a\nuser me\nhostname box.example.org\nport 22\nuserknownhostsfile x\n").as_deref(), Some("me@box.example.org"));
@@ -268,7 +317,9 @@ mod tests {
         let file = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR")).join("ssh-terminal");
         let (config, terminal) = (home().join(".ssh/config"), format!("{DIR}/terminal"));
         let settings = json!({"terminal": ["sh", terminal, file, "--title=ssh {host}"], "remote": "exec \"$SHELL\" -l", "plainHosts": ["windows", "windows.local"], "configFile": config});
-        let pick = |menu: &mut Menu, id: &str, query: &str| menu.send(FromShell::Pick(Pick { view: "main".into(), id: id.into(), action: "x".into(), query: query.into(), ..Default::default() }));
+        // `rows` is the text that the rows were for
+        let pick = |menu: &mut Menu, id: &str, rows: &str, query: &str| menu.send(FromShell::Pick(Pick { view: "main".into(), id: id.into(), action: rows.into(), query: query.into(), ..Default::default() }));
+        let typed = |menu: &mut Menu, text: &str| { menu.send(FromShell::Query(Text { view: "main".into(), text: text.into() })); let ToShell::Set(rows) = menu.expect("rows", |m| matches!(m, ToShell::Set(_))) else { panic!() }; rows };
         let mut menu = Menu::start(run, &[], settings.clone());
         menu.expect("rows", |m| matches!(m, ToShell::Rows(rows) if rows.len() == 11 && rows.iter().all(|r| r.hint.is_none())));
         // `beta.example.org` has no answer, `gate` takes too long
@@ -278,21 +329,40 @@ mod tests {
             assert_eq!(log.contains(&format!(r#"{{"update":{{"id":"{host}","#)), hint.is_some(), "{host}\n{log}");
             if let Some(hint) = hint { assert!(log.contains(&format!(r#"{{"update":{{"id":"{host}","hint":"{hint}"}}}}"#)), "{host}\n{log}") }
         }
-        // Text that is no host stays in the window
-        pick(&mut menu, "", " nowhere ");
-        menu.expect("the error", |m| matches!(m, ToShell::Error(e) if e.text == "Unknown host: nowhere"));
+        // Rows that come again have their hints, also one that was not there before
+        let of = |rows: Vec<Row>| rows.into_iter().map(|r| format!("{} {} [{}]", r.title, r.hint.unwrap_or_default(), r.actions[0].id)).collect::<Vec<_>>();
+        assert_eq!(of(typed(&mut menu, " Nas ")), ["nas root@nas.example.org [Nas]"]);
+        assert_eq!(of(typed(&mut menu, "windows.local")), ["windows.local tester@windows.example.org [windows.local]"]);
+        assert_eq!(typed(&mut menu, "").len(), 11);
+        assert!(typed(&mut menu, "pnt").is_empty());
+        // Text that is no host stays in the window, with whatever row was still there
+        for (id, rows, text) in [("", "typed", " nowhere "), ("alpha", "", "nowhere"), ("printer.local", "p", "pnt")] {
+            pick(&mut menu, id, rows, text);
+            menu.expect("the error", |m| matches!(m, ToShell::Error(e) if e.text == format!("Unknown host: {}", text.trim())));
+        }
         menu.send(FromShell::Closed(Closed::default()));
-        for (id, query, wanted) in [("alpha", "al", "--title=ssh alpha\nssh\n-F\nCONFIG\n-t\n--\nalpha\nexec \"$SHELL\" -l\n"), ("", " nas.local ", "--title=ssh nas.local\nssh\n-F\nCONFIG\n-t\n--\nnas.local\nexec \"$SHELL\" -l\n"), ("", "windows.local", "--title=ssh windows.local\nssh\n-F\nCONFIG\n--\nwindows.local\n")] {
+        for (id, rows, query, wanted) in [("alpha", "al", "al", "--title=ssh alpha\nssh\n-F\nCONFIG\n-t\n--\nalpha\nexec \"$SHELL\" -l\n"), ("", "typed", " nas.local ", "--title=ssh nas.local\nssh\n-F\nCONFIG\n-t\n--\nnas.local\nexec \"$SHELL\" -l\n"), ("", "typed", "windows.local", "--title=ssh windows.local\nssh\n-F\nCONFIG\n--\nwindows.local\n")] {
             let _ = fs::remove_file(&file);
             let mut menu = Menu::start(run, &[], settings.clone());
             menu.expect("rows", |m| matches!(m, ToShell::Rows(_)));
-            pick(&mut menu, id, query);
+            pick(&mut menu, id, rows, query);
             menu.expect("the end", |m| matches!(m, ToShell::Close(_)));
             thread::sleep(Duration::from_millis(50));
             assert!(!file.exists(), "the terminal was there before the window was gone");
             menu.send(FromShell::Closed(Closed::default()));
             for _ in 0..1000 { if file.exists() { break } thread::sleep(Duration::from_millis(5)) }
             assert_eq!(fs::read_to_string(&file).expect("the terminal").replace(&*config.to_string_lossy(), "CONFIG"), wanted);
+        }
+        // Which one it is: chosen among the rows for this text, or Enter came before those
+        for (id, rows, query, wanted) in [("build-2", "build", "build", "build-2"), ("build-2", "b", "build", "build"), ("alpha", "", "windows.local", "windows.local"), ("last", "", "", "last"), ("", "typed", "gat", "gate"), ("nas", "nas", "", "alpha")] {
+            let _ = fs::remove_file(&file);
+            let mut menu = Menu::start(run, &[], settings.clone());
+            menu.expect("rows", |m| matches!(m, ToShell::Rows(_)));
+            pick(&mut menu, id, rows, query);
+            menu.expect("the end", |m| matches!(m, ToShell::Close(_)));
+            menu.send(FromShell::Closed(Closed::default()));
+            for _ in 0..1000 { if file.exists() { break } thread::sleep(Duration::from_millis(5)) }
+            assert!(fs::read_to_string(&file).expect("the terminal").starts_with(&format!("--title=ssh {wanted}\n")), "{id} [{rows}] {query}");
         }
     }
 

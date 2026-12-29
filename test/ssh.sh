@@ -32,6 +32,7 @@ backup somebody backup
 git git git.example.org
 printer.local somebody printer.local
 windows Administrator windows
+web.local deploy web-1.local
 build-machine-in-the-basement.example.org continuous-integration build-machine-in-the-basement.example.org
 slow somebody slow 9
 HOSTS
@@ -39,7 +40,19 @@ HOSTS
   opens 0.3; shot ssh-early; sleep 1; shot ssh; combo enter 0.6; ok "ssh: the first host, in the terminal" "$(ran)" "--title=ssh studio|-e|ssh|-F|$dir/config|-t|--|studio|exec \"\$SHELL\" -l"; ok "ssh: and the window is closed" "$(state menu)" ""
   opens; combo down; combo right; shot ssh-moved; combo enter 0.6; ok "ssh: a row down and one to the right" "$(ran | cut -d'|' -f1)" "--title=ssh db-main"
   opens; key windows; combo enter 0.6; ok "ssh: a host without a shell gets no command" "$(ran)" "--title=ssh windows|-e|ssh|-F|$dir/config|--|windows"
-  opens; key web.local; shot ssh-typed; combo enter 0.6; ok "ssh: a name that is not shown can be typed" "$(ran | cut -d'|' -f1)" "--title=ssh web.local"
+  opens; key web; shot ssh-typed; key .local; shot ssh-hidden; combo enter 0.6; ok "ssh: a name that is not shown can be typed" "$(ran | cut -d'|' -f1)" "--title=ssh web.local"
+  # Letters that are only somewhere in a name, or a longer name, are another machine
+  printf 'Host printer.local\nHost pi pi.local\nHost nas.localnet.example\nHost nas nas.local\n' >"$out/near"; settings near
+  opens; key pi.local; combo enter 0.6; ok "ssh: a name that is not shown, with letters of another one" "$(ran | cut -d'|' -f1)" "--title=ssh pi.local"
+  opens; key nas.local; combo enter 0.6; ok "ssh: a name that is not shown, at the start of another one" "$(ran | cut -d'|' -f1)" "--title=ssh nas.local"
+  opens; key nas.local; combo right; combo enter 0.6; ok "ssh: and the other one next to it" "$(ran | cut -d'|' -f1)" "--title=ssh nas.localnet.example"
+  opens; key pte; shot ssh-letters; combo enter 0.6; ok "ssh: letters of a name are no host" "$(ran)$(state menu)" ssh
+  # Enter before the rows for the text are there
+  for text in pi.local nas; do
+    [ -z "$(state menu)" ] || combo esc; in_box "rm -f $calls"; in_box '$1 menu ssh; sleep 0.5; wtype '"$text"' -k Return'; sleep 0.6; ok "ssh: $text and Enter at once" "$(ran | cut -d'|' -f1)" "--title=ssh $text"
+  done
+  opens; in_box 'wtype pte -k Return'; sleep 0.6; ok "ssh: also if there is no such host" "$(ran)$(state menu)" ssh
+  settings config
   opens; key 192.168; combo enter; ok "ssh: addresses are not searched" "$(ran)" ""; shot ssh-unknown; ok "ssh: the window says that it does not know it" "$(state menu)" ssh
   key -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace; key attic; combo enter 0.6; ok "ssh: and goes on" "$(ran | cut -d'|' -f1)" "--title=ssh attic"
   opens; key "sbx-"; combo enter; ok "ssh: this machine itself is not offered" "$(ran)" ""; combo esc; ok "ssh: Esc does nothing" "$(ran)$(state menu)" ""
