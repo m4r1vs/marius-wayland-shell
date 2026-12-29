@@ -1,6 +1,6 @@
 //! The socket, and the programs behind menus. All of it runs in threads and talks to the window
 //! through channels: a slow back end or client never holds up a frame.
-use crate::builtin;
+use crate::menus;
 use async_channel::{Receiver, Sender, unbounded};
 use gtk4::glib;
 use protocol::*;
@@ -141,13 +141,13 @@ fn open_menu(menu: Menu, window: Sender<Event>, at: i64, client: UnixStream) -> 
     check(menu.v)?;
     // Read each time, so a rebuild needs no reload. One with the name of a built in menu replaces it
     let path = env::var_os("WAYLAND_SHELL_MENUS").map_or_else(|| config("menus.json"), PathBuf::from);
-    let mut menus: HashMap<String, Registered> = match fs::read(&path) {
+    let mut registered: HashMap<String, Registered> = match fs::read(&path) {
         Ok(text) => serde_json::from_slice(&text).map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => HashMap::new(),
         Err(error) => return Err(error),
     };
-    let known = menus.remove(&menu.name);
-    let builtin = if known.is_none() { builtin::find(&menu.name) } else { None };
+    let known = registered.remove(&menu.name);
+    let builtin = if known.is_none() { menus::find(&menu.name) } else { None };
     if known.is_none() && builtin.is_none() { return Err(io::Error::other(format!("there is no menu {}", menu.name))) }
     let known = known.unwrap_or_default();
     let session = SESSION.fetch_add(1, Ordering::Relaxed);

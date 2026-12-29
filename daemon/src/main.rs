@@ -1,8 +1,8 @@
 //! The shell. One process that draws everything; for now the menus.
 mod blob;
-mod builtin;
 mod cell;
 mod history;
+mod menus;
 mod picker;
 mod server;
 mod spring;
@@ -52,11 +52,11 @@ fn main() -> glib::ExitCode {
     app.connect_activate(|app| {
         let theme = watch_theme(&gdk::Display::default().expect("display"));
         let picker = picker::Picker::new(app);
-        builtin::read_emoji(&picker.pango());
+        menus::read_emoji(&picker.pango());
         let (window, events) = async_channel::unbounded();
         let warm = window.clone();
         if let Err(error) = server::listen(window) { eprintln!("{error}"); std::process::exit(1) }
-        thread::spawn(move || { let mut rows = history::order(builtin::read_apps(), &history::weights()); rows.truncate(12); let _ = warm.send_blocking(server::Event::Warm(rows)); });
+        thread::spawn(move || { let mut rows = history::order(menus::read_apps(), &history::weights()); rows.truncate(12); let _ = warm.send_blocking(server::Event::Warm(rows)); });
         glib::spawn_future_local(async move {
             let _keep = theme;
             while let Ok(event) = events.recv().await {
