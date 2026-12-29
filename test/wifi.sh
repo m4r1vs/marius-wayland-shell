@@ -29,6 +29,7 @@ part() {
 
   ok "the system bus of the machine is not there" "$(in_box '[ -e /run/dbus/system_bus_socket ] && echo there; env -u DBUS_SYSTEM_BUS_ADDRESS dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>&1 | grep -c "Failed to open connection"')" 1
   ok "the shell has the private one" "$(in_box 'for p in /proc/[0-9]*; do case $(readlink $p/exe) in */wayland-shell-daemon) tr "\0" "\n" <$p/environ | grep ^DBUS_SYSTEM_BUS_ADDRESS= ;; esac; done')" DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/sbx/bus
+  ok "and none of the machine where it is by default" "$(in_box 'for p in /proc/[0-9]*; do case $(readlink $p/exe) in */wayland-shell-daemon) [ -e $p/root/run/dbus/system_bus_socket ] || [ -e $p/root/var/run/dbus/system_bus_socket ] && echo there || echo none ;; esac; done')" none
   ok "there is no NetworkManager yet" "$(owner)" ""
   [ "$bad" = 0 ] || exit 97
 
@@ -56,6 +57,13 @@ part() {
   open; join away; key "$good"; combo enter 1.8; shot wifi-away; did "not in range" "AddAndActivateConnection Far Away,Delete Far Away"
   open; join nord 1.5; calls >/dev/null; settings >/dev/null
   open; join late; combo enter 0.3; ok "an empty password goes back" "$(calls)" ""; combo esc
+  # Half of a password is not kept for the page of another network
+  nm; open; join nord; key half; radio Power boolean:false; radio Power boolean:true; sleep 1.5; join mesh; shot wifi-next-password; key "$good"; combo enter 1.8; did "another network after the radio was off" "AddAndActivateConnection Mesh"; ok "gets its password and nothing else" "$(settings | grep -o '"psk": "[^"]*"')" '"psk": "'"$good"'"'
+  nm; open; join nord; key half; radio Plug boolean:false; radio Plug boolean:true; sleep 1; join mesh; combo enter; ok "nor after the adapter was unplugged" "$(calls)" ""; combo esc
+  # The access point that was there when the page opened is gone, the network is not
+  nm; open; join mesh; radio LeaveBest string:Mesh; key "$good"; combo enter 1.8; shot wifi-other-point; did "goes through another access point" "AddAndActivateConnection Mesh"; ok "with that password" "$(settings | grep -o '"psk": "[^"]*"')" '"psk": "'"$good"'"'
+  nm; open; join mesh; radio Leave string:Mesh; key "$good"; combo enter 0.5; shot wifi-no-point; ok "a network that is gone is not tried" "$(calls)" ""
+  open; join turned 1.6; shot wifi-turned; calls >/dev/null; nm
   open; join attic 1.5; shot wifi-attic; did "a saved one with an old password asks for the new one" "ActivateConnection Home 1"
   key "$good"; combo enter 1.8; did "which is stored" "Update Home 1,ActivateConnection Home 1"; ok "in the same connection" "$(settings | grep '"update".*"id": "Home 1"' | grep -o '"psk": "[^"]*"')" '"psk": "'"$good"'"'
   open; join loft 1.5; key other; combo enter 1.8; did "WPA3 that is saved, on a network that also has WPA2" "ActivateConnection Loft,Update Loft,ActivateConnection Loft"; ok "stays WPA3" "$(settings | grep -o '"key-mgmt": "[a-z-]*", "psk": "[^"]*"')" '"key-mgmt": "sae", "psk": "other"'
@@ -68,8 +76,8 @@ part() {
 
   # Networks come and go
   nm; open; sleep 1; key -k Down -k Down -k Down; radio Leave string:Studio; shot wifi-left; radio Come string:Harbour int32:95; radio Strength string:Guest int32:9; shot wifi-came; combo enter; shot wifi-kept; did "the selection stays with its network" "AddAndActivateConnection Guest"
-  radio Join string:Attic; shot wifi-others; sleep 1.5
-  radio Power boolean:false; shot wifi-off; ok "somebody turns it off" "$(state menu)" wifi; radio Power boolean:true; sleep 1.5; shot wifi-back
+  radio Join string:Attic; shot wifi-others; sleep 1.5; calls >/dev/null
+  radio Power boolean:false; shot wifi-off; ok "somebody turns it off" "$(state menu)" wifi; radio Power boolean:true; sleep 1.5; shot wifi-back; combo enter 1; did "and on again: it begins with the first network" "ActivateConnection Studio"
   radio Plug boolean:false; shot wifi-unplugged; radio Plug boolean:true; sleep 0.3; radio Hardware boolean:false; shot wifi-blocked; radio Hardware boolean:true; sleep 1.5; shot wifi-unblocked
   in_box 'kill $(cat /tmp/sbx/nm.pid); rm /tmp/sbx/nm.pid'; sleep 0.4; shot wifi-died; ok "NetworkManager ends, the menu does not" "$(state menu)" wifi
 
@@ -77,6 +85,8 @@ part() {
   nm; open; key disable; combo enter 0.8; did "turns it off" "set WirelessEnabled off"; ok "and closes" "$(state menu)" ""
   open; shot wifi-is-off; combo enter 0.3; shot wifi-turning-on; sleep 2.2; shot wifi-is-on; did "turns it on" "set WirelessEnabled on"
   combo enter 1; shot wifi-first; did "the first network is selected then, not the row that turns it off" "ActivateConnection Studio"
+  combo esc; nm '{"radio": false, "first": 2500}'; open; combo enter 1.2; shot wifi-scanning; for _ in {1..6}; do combo enter 0.1; done; ok "nothing turns it off again before there are networks" "$(calls) $(state menu)" "set WirelessEnabled on wifi"
+  sleep 1.2; shot wifi-scanning-done; combo enter 1; did "and then the first one is selected" "ActivateConnection Studio"
   combo esc; nm '{"hardware": false}'; open; shot wifi-hard; ok "a switch blocks it" "$(state menu)" wifi
   combo esc; nm '{"wifi": false}'; open; shot wifi-none; ok "no adapter" "$(state menu)" wifi
   combo esc; nm '{"empty": true}'; open; sleep 1.2; shot wifi-empty; combo esc; nm '{"managed": false}'; open; shot wifi-unmanaged; combo enter 0.6; did "no networks: there is still the last row" "set WirelessEnabled off"

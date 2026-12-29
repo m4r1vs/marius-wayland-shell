@@ -3,7 +3,7 @@
 //!
 //! A password comes from the field, goes to NetworkManager over D-Bus and is forgotten. It must not get into an argument,
 //! a file, the log or a text that is shown, so it is a `Secret` on its way, and errors that quote it are replaced.
-use super::{bus::{self, *}, notify::notify};
+use super::{bluetooth::{REASON, brief, turns}, bus::{self, *}, notify::notify};
 use crate::server::Backend;
 use gtk4::{gio, glib::{Variant, variant::ObjectPath}, prelude::*};
 use protocol::*;
@@ -145,8 +145,8 @@ fn value<T: gtk4::glib::variant::FromVariant>(of: Option<&Properties>, name: &st
 /// `None` if it is `/`, which means nothing
 fn path(of: Option<&Properties>, name: &str) -> Option<String> { of?.get(name)?.str().filter(|p| *p != "/").map(String::from) }
 
-/// A network can have any name
-fn name(ssid: &[u8]) -> String { String::from_utf8_lossy(ssid).chars().map(|c| if c.is_control() { ' ' } else { c }).collect() }
+/// A network can have any name, also one that turns the text around it
+fn name(ssid: &[u8]) -> String { String::from_utf8_lossy(ssid).chars().filter(|c| !turns(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect() }
 fn id(ssid: &[u8]) -> String { ssid.iter().map(|b| format!("{b:02x}")).collect() }
 fn bars(strength: u8) -> String { format!("wifi-{}", [5, 30, 55, 80].iter().filter(|over| strength > **over).count()) }
 
@@ -218,8 +218,9 @@ fn reason(fault: &Fault) -> String {
         "PermissionDenied" | "NotAuthorized" | "AccessDenied" => "You are not allowed to do that".into(),
         "UnknownConnection" => "It is not saved any more".into(),
         "UnknownDevice" => "The adapter is gone".into(),
+        "SpecificObjectNotFound" => "Not in range".into(),
         _ if fault.text.is_empty() => fault.name.clone(),
-        _ => fault.text.clone(),
+        _ => brief(&fault.text, REASON),
     }
 }
 
@@ -249,19 +250,23 @@ impl Menu {
         self.known.as_ref()?.get(&connection).map(|known| known.ssid.as_slice())
     }
 
-    /// One for each name: the access point in use, or else the strongest. Those that hide their name are left out
-    fn networks(&self) -> BTreeMap<Vec<u8>, Network> {
-        let mut all: BTreeMap<Vec<u8>, Network> = BTreeMap::new();
+    /// Each access point as a network of its own. Those that hide their name are left out
+    fn points(&self) -> Vec<Network> {
         let points = self.device(WIRELESS).and_then(|w| w.get("AccessPoints")).map(|list| list.iter().filter_map(|p| p.str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
         let used = path(self.device(WIRELESS), "ActiveAccessPoint").filter(|_| self.state() == CONNECTED);
-        for point in points {
-            let Some(about) = self.of(&point, POINT) else { continue };
-            let ssid = value::<Vec<u8>>(Some(about), "Ssid").unwrap_or_default();
-            if ssid.iter().all(|b| *b == 0) { continue }
+        points.into_iter().filter_map(|point| {
+            let about = self.of(&point, POINT)?;
+            let ssid = value::<Vec<u8>>(Some(about), "Ssid").filter(|ssid| ssid.iter().any(|b| *b != 0))?;
             let number = |name| value::<u32>(Some(about), name).unwrap_or(0);
             let ((security, kind), connected) = (security(number("Flags"), number("WpaFlags"), number("RsnFlags")), used.as_ref() == Some(&point));
-            let new = Network { ssid: ssid.clone(), strength: value(Some(about), "Strength").unwrap_or(0), connected, security, kind, point };
-            if all.get(&ssid).is_none_or(|old| (new.connected, new.strength) > (old.connected, old.strength)) { all.insert(ssid, new); }
+            Some(Network { ssid, strength: value(Some(about), "Strength").unwrap_or(0), connected, security, kind, point })
+        }).collect()
+    }
+    /// One for each name: the access point in use, or else the strongest
+    fn networks(&self) -> BTreeMap<Vec<u8>, Network> {
+        let mut all: BTreeMap<Vec<u8>, Network> = BTreeMap::new();
+        for new in self.points() {
+            if all.get(&new.ssid).is_none_or(|old| (new.connected, new.strength) > (old.connected, old.strength)) { all.insert(new.ssid.clone(), new); }
         }
         all
     }
@@ -336,7 +341,8 @@ impl Menu {
         if self.turning.is_some() && on && self.state() >= READY_TO_USE { self.turning = None }
         // It can always be found again on the page of networks, but not if there is none
         if self.at != At::Main && (!on || self.adapter.is_none()) { self.at = At::Main }
-        if self.scan.is_some_and(|(_, before)| self.last_scan() != before || !on || self.adapter.is_none()) { self.scan = None }
+        // Not if it is lower, as it is when the adapter has begun again
+        if self.scan.is_some_and(|(_, before)| self.last_scan() > before || !on || self.adapter.is_none()) { self.scan = None }
         let networks = self.networks();
         let connected = networks.values().find(|n| n.connected).map(|n| n.ssid.clone());
         let sorted = (networks.keys().cloned().collect(), connected, self.last_scan());
@@ -384,13 +390,16 @@ impl Menu {
         }
         let (networks, other) = (self.networks(), self.connecting());
         let mut rows: Vec<Row> = self.order.iter().filter_map(|ssid| networks.get(ssid)).map(|n| self.row(n, other)).collect();
+        // The row that turns it off would be the only one, and selected. Who has just turned it on may press Enter once more
+        let waits = rows.is_empty() && self.scan.is_some() && self.state() >= READY_TO_USE;
         let text = match self.state() {
             UNMANAGED => Some("NetworkManager leaves this Wi-Fi adapter to others"),
             state if state < READY_TO_USE => Some("The Wi-Fi adapter is not ready"),
-            _ if rows.is_empty() && self.scan.is_none() => Some("No networks"),
+            _ if waits => Some("Scanning…"),
+            _ if rows.is_empty() => Some("No networks"),
             _ => None,
         };
-        rows.push(Row { icon: Icon::name("wifi-off"), state: vec![State::Urgent], ..Row::new("disable", "Disable Wi-Fi") });
+        if !waits { rows.push(Row { icon: Icon::name("wifi-off"), state: vec![State::Urgent], ..Row::new("disable", "Disable Wi-Fi") }) }
         (View { busy: self.scan.is_some(), text: text.map(String::from), ..main }, rows)
     }
 
@@ -412,10 +421,11 @@ impl Menu {
         if self.closed { return self.out.clear() }
         let (view, rows) = self.page();
         let was = self.view.as_ref().map(|old| old.id.clone());
-        // From a page about the adapter, all of it begins again. The first networks come after the row that turns them off,
-        // which would stay selected
+        // From a page about the adapter, all of it begins again. The first networks can come later than the page. Until then
+        // the row that turns them off is selected, or one that the window remembers from before
+        let bare = self.rows.len() < 2 && self.view.as_ref().is_some_and(|old| old.id == "main" && old.text.is_some());
         if view.id == "main" && was.as_ref().is_some_and(|id| ["off", "message"].contains(&id.as_str())) { self.afresh = true }
-        if view.id == "main" && rows.len() > 1 && (self.afresh || self.rows.len() == 1) && self.select.is_none() { self.select = Some(rows[0].id.clone()) }
+        if view.id == "main" && rows.len() > 1 && (self.afresh || bare) && self.select.is_none() { self.select = Some(rows[0].id.clone()) }
         let (select, query) = (self.select.take(), std::mem::take(&mut self.afresh).then(String::new));
         // An error comes after the page that it is about
         let told = std::mem::take(&mut self.out);
@@ -433,7 +443,8 @@ impl Menu {
         (self.view, self.rows) = (Some(view), rows);
     }
 
-    fn fail(&mut self, text: String) { if self.closed { self.orders.push(Order::Notify { text, good: false }) } else { self.out.push(ToShell::Error(Failure { text })) } }
+    /// Without NetworkManager the page itself says why nothing works
+    fn fail(&mut self, text: String) { if self.closed { self.orders.push(Order::Notify { text, good: false }) } else if !matches!(self.service, Service::Gone(_)) { self.out.push(ToShell::Error(Failure { text })) } }
     /// Connecting did not work. The notification has nothing around it that says what this is about
     fn failed(&mut self, network: &Network, why: &str) {
         let name = name(&network.ssid);
@@ -479,9 +490,12 @@ impl Menu {
             return self.start(Network { kind, ..network }, Some(connection.clone()), |number, _, device| Order::Activate { number, connection, device });
         }
         if network.kind == Kind::Login { return self.fail(LOGIN.into()) }
-        if network.kind.password() { self.at = At::Password { network, connection: None }; return }
+        if network.kind.password() { return self.ask(network, None) }
         self.start(network, None, |number, network, device| Order::Add { number, network, password: None, device });
     }
+
+    /// The page for a password. The field is empty, as the window would put back what was typed for another network
+    fn ask(&mut self, network: Network, connection: Option<String>) { (self.at, self.afresh) = (At::Password { network, connection }, true) }
 
     fn start(&mut self, network: Network, connection: Option<String>, order: impl FnOnce(usize, Network, String) -> Order) {
         let Some(device) = self.adapter.clone() else { return };
@@ -497,7 +511,14 @@ impl Menu {
         let At::Password { network, connection } = &self.at else { return };
         if password.is_empty() { return self.back(view) }
         if let Some(why) = network.kind.check(&password) { return self.fail(why.into()) }
-        let (network, connection, password) = (network.clone(), connection.clone(), Secret(password));
+        let (mut network, connection, password) = (network.clone(), connection.clone(), Secret(password));
+        if connection.is_none() {
+            // Its access point may be another one by now. Not one that is protected in another way, as the password is not for that
+            match self.points().into_iter().filter(|n| n.ssid == network.ssid && n.kind == network.kind).max_by_key(|n| n.strength) {
+                Some(now) => network = now,
+                None => return self.failed(&network, "Not in range"),
+            }
+        }
         self.at = At::Main;
         self.select = Some(id(&network.ssid));
         self.start(network, connection.clone(), |number, network, device| match connection {
@@ -556,15 +577,15 @@ impl Menu {
     fn wrong(&mut self, done: Try, why: &str) {
         if done.network.kind == Kind::Login { return self.failed(&done.network, "Wrong user name or password. Change it in the network settings") }
         if self.closed || self.at != At::Main || !done.network.kind.password() { return self.failed(&done.network, why) }
-        self.at = At::Password { connection: done.connection.filter(|_| !done.new), network: done.network };
+        self.ask(done.network, done.connection.filter(|_| !done.new));
         self.fail(why.into());
     }
 
     fn done(&mut self, done: Done) {
         match done {
             Done::Scan(Ok(())) | Done::Deleted => {}
-            // It has just scanned, or cannot. What it knows is there
-            Done::Scan(Err(_)) => self.scan = None,
+            // It scans already, has just done it, or cannot. If it knows nothing yet, the first one is more likely
+            Done::Scan(Err(_)) => if !self.networks().is_empty() { self.scan = None },
             Done::Known(known) => {
                 self.reading = false;
                 self.known = Some(known);
@@ -775,6 +796,7 @@ mod tests {
         }
         assert_eq!([0, 5, 6, 30, 31, 55, 56, 80, 81].map(bars), ["wifi-0", "wifi-0", "wifi-1", "wifi-1", "wifi-2", "wifi-2", "wifi-3", "wifi-3", "wifi-4"]);
         assert_eq!((name(b"Two\nLines\x1b"), id(b"A\n")), ("Two Lines ".into(), "410a".into()));
+        assert_eq!(name("\u{202e}gnp.exe\u{2069}".as_bytes()), "gnp.exe", "nothing that turns the sentence around it");
     }
 
     #[test]
@@ -854,6 +876,12 @@ mod tests {
         let mut menu = with(world(30, AROUND), &["Studio"]);
         pick(&mut menu, "Café", "connect");
         assert_eq!((page(&menu).id.as_str(), page(&menu).input, page(&menu).placeholder.as_deref()), ("password", Input::Secret, Some("Password for Café…")));
+        // Half of it was typed, then the radio went off and on. The window has kept that for the page
+        for on in [false, true] { change(&mut menu, ROOT, NM, &[("WirelessEnabled", on.to_variant())]); told(&mut menu); }
+        orders(&mut menu);
+        assert_eq!(page(&menu).id, "main");
+        let new = pick(&mut menu, "Café", "connect");
+        assert!(matches!(new.as_slice(), [ToShell::View(v)] if v.id == "password" && v.query.as_deref() == Some("")), "{new:?}");
         menu.submit("password", "short".into());
         assert_eq!(error(&told(&mut menu)), Some("The password of this network has 8 to 63 characters"));
         menu.submit("password", "wrong password".into());
@@ -878,6 +906,30 @@ mod tests {
         menu.submit("password", "right password".into());
         assert!(matches!(orders(&mut menu).as_slice(), [Order::Replace { connection, password, .. }] if connection == "/saved/Studio" && password.0 == "right password"));
         assert_eq!(hide(Fault { name: "x".into(), text: "psk 'right password' is bad".into() }, "right password").text, "the settings are not valid");
+    }
+
+    #[test]
+    fn another_access_point() {
+        let mut menu = with(world(30, &[("Mesh", 80, 1, 0, PSK), ("Mesh", 90, 0, 0, 0), ("Mesh", 30, 1, 0, PSK), ("Mesh", 40, 1, 0, PSK)]), &[]);
+        let leaves = |menu: &mut Menu, n: usize| menu.signal(Signal::Removed { path: point(n), interfaces: vec![POINT.into()] });
+        leaves(&mut menu, 1);
+        told(&mut menu);
+        pick(&mut menu, "Mesh", "connect");
+        // An open one with the same name comes, and the one from before goes
+        menu.signal(Signal::Added { path: point(1), interfaces: world(30, &[("", 0, 0, 0, 0), ("Mesh", 90, 0, 0, 0)]).remove(&point(1)).unwrap() });
+        leaves(&mut menu, 0);
+        menu.submit("password", "a password".into());
+        let all = orders(&mut menu);
+        assert!(matches!(all.as_slice(), [Order::Add { network, password: Some(_), .. }] if network.point == point(3) && network.kind == Kind::Psk), "the strongest that needs it, {all:?}");
+        ends(&mut menu, 1, FAILED, 5);
+        let mut menu = with(world(30, &[("Mesh", 80, 1, 0, PSK)]), &[]);
+        pick(&mut menu, "Mesh", "connect");
+        leaves(&mut menu, 0);
+        menu.submit("password", "a password".into());
+        assert_eq!((orders(&mut menu), error(&told(&mut menu)), page(&menu).id.as_str()), (vec![], Some("Could not connect to Mesh: Not in range"), "password"));
+        let fault = |text: String| Fault { name: format!("{NM}.Device.SpecificObjectNotFound"), text };
+        assert_eq!(reason(&fault("The access point /ap/1 was not in the scan list.".into())), "Not in range");
+        assert!(reason(&Fault { name: "x".into(), text: "x ".repeat(500) }).chars().count() <= REASON);
     }
 
     #[test]
@@ -922,7 +974,23 @@ mod tests {
         change(&mut menu, WLAN, DEVICE, &[("State", 30u32.to_variant())]);
         told(&mut menu);
         assert_eq!((orders(&mut menu), page(&menu).id.as_str()), (vec![Order::Scan { device: WLAN.into() }], "main"));
-        // The row that turns it off was the only one, and must not stay selected
+        // The row that turns it off would be the only one, and one Enter too many turns it off again
+        assert_eq!((titles(&menu), page(&menu).text.as_deref(), page(&menu).busy), (vec![], Some("Scanning…"), true));
+        menu.done(Done::Scan(Err(Fault { name: "x".into(), text: "it scans already".into() })));
+        change(&mut menu, WLAN, WIRELESS, &[("LastScan", (-1i64).to_variant())]);
+        told(&mut menu);
+        assert!(menu.rows.is_empty(), "still nothing is known");
+        // The first one is selected when they come, also if the window remembers another one
+        let few = world(30, AROUND);
+        for n in 0..AROUND.len() { menu.signal(Signal::Added { path: point(n), interfaces: few[&point(n)].clone() }); }
+        change(&mut menu, WLAN, WIRELESS, &[("AccessPoints", few[WLAN][WIRELESS]["AccessPoints"].clone())]);
+        assert!(matches!(&told(&mut menu)[0], ToShell::View(v) if v.select == Some(id("Studio".as_bytes()))));
+        change(&mut menu, WLAN, WIRELESS, &[("AccessPoints", paths(&[]))]);
+        told(&mut menu);
+        // It is there if there are no networks, and does not stay selected when one comes
+        change(&mut menu, WLAN, WIRELESS, &[("LastScan", 2i64.to_variant())]);
+        told(&mut menu);
+        assert_eq!((titles(&menu), page(&menu).text.as_deref()), (vec!["Disable Wi-Fi"], Some("No networks")));
         menu.load(Ok(world(30, AROUND)));
         assert!(matches!(&told(&mut menu)[0], ToShell::View(v) if v.select == Some(id("Studio".as_bytes()))));
         orders(&mut menu);
@@ -945,15 +1013,18 @@ mod tests {
     #[test]
     fn what_is_missing() {
         let mut menu = with(world(30, &[]), &[]);
-        assert!(page(&menu).busy && page(&menu).text.is_none());
+        assert_eq!((page(&menu).busy, page(&menu).text.as_deref(), titles(&menu)), (true, Some("Scanning…"), vec![]));
         menu.done(Done::Scan(Err(Fault { name: "x".into(), text: "x".into() })));
+        menu.scan = menu.scan.map(|(since, before)| (since - SCAN, before));
+        menu.time();
         told(&mut menu);
         assert_eq!((page(&menu).busy, page(&menu).text.as_deref(), titles(&menu)), (false, Some("No networks"), vec!["Disable Wi-Fi"]));
         menu.signal(Signal::Removed { path: WLAN.into(), interfaces: vec![DEVICE.into(), WIRELESS.into()] });
         told(&mut menu);
         assert_eq!(page(&menu).empty.as_deref(), Some(NO_ADAPTER));
         menu.signal(Signal::Service(false));
-        told(&mut menu);
+        menu.fail("Could not turn off Wi-Fi: NetworkManager does not answer".into());
+        assert_eq!(error(&told(&mut menu)), None, "the page says why");
         assert_eq!(page(&menu).empty.as_deref(), Some(NOT_RUNNING));
         assert!(menu.signal(Signal::Service(true)), "all is asked for again");
     }

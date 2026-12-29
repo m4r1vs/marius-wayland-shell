@@ -5,7 +5,8 @@ What it was asked to do is in `bluez.calls` in the runtime directory, one line f
 rfkill decides whether the adapter can be turned on. A test changes the rest with methods of org.example.Radio, like
     dbus-send --system --print-reply --dest=org.bluez / org.example.Radio.Leave string:AA:00:00:00:00:01
 Parameters: {"adapter": false} without one, {"powered": false} with one that is off, and {"hides": true} takes it off the bus
-while it is blocked, as some laptops do"""
+while it is blocked, as some laptops do. {"scan": 700}: so long takes the start of a discovery,
+and {"set": 900} so long to change a property of the adapter"""
 
 import os
 import re
@@ -27,7 +28,8 @@ BATTERY = "org.bluez.Battery1"
 AGENT = "org.bluez.Agent1"
 HCI = "/org/bluez/hci0"
 
-# `pair`: what the device wants to know, `fail`: why connecting does not work, `new`: only found by a scan
+# `pair`: what the device wants to know, `fail`: why connecting does not work, `new`: only found by a scan,
+# after so many ms, or only with Come if that is 0
 DEVICES = {
     "AA:00:00:00:00:01": {"name": "Studio Headphones", "icon": "audio-headphones", "bonded": True, "connected": True, "battery": 80},
     "AA:00:00:00:00:02": {"name": "Travel Mouse", "icon": "input-mouse", "bonded": True},
@@ -41,8 +43,12 @@ DEVICES = {
     "BB:00:00:00:00:05": {"name": None, "icon": None, "new": 100},
     "BB:00:00:00:00:06": {"name": "Picture Frame", "icon": None, "new": 1100, "pair": "none", "fail": "br-connection-profile-unavailable"},
     "BB:00:00:00:00:07": {"name": "Doorbell", "icon": None, "new": 1200, "pair": "gives up"},
+    # Asks for a code and gives up on it the first time
+    "BB:00:00:00:00:08": {"name": "Hasty Radio", "icon": "audio-card", "new": 200, "pair": "hasty pin"},
+    # As long as a name can be
+    "BB:00:00:00:00:09": {"name": ("Überlanger Gerätename 🎧 " * 20).encode()[:246].decode(errors="ignore"), "icon": "audio-headset", "new": 0, "bonded": True, "fail": "br-connection-page-timeout"},
 }
-STATE = {"agents": {}, "scans": set()}
+STATE = {"agents": {}, "scans": set(), "starting": set(), "scan": 0, "set": 250}
 
 
 def error(name, text):
@@ -113,7 +119,7 @@ class Adapter(DBusMockObject):
             self.change(interface, name, value)
             return done()
 
-        later(250, change)
+        later(STATE["set"], change)
 
     def change(self, interface, name, value):
         new = {name: dbus.Boolean(value)}
@@ -125,19 +131,24 @@ class Adapter(DBusMockObject):
                     the(address).drop()
         self.UpdateProperties(interface, new)
 
-    @dbus.service.method(ADAPTER, in_signature="", out_signature="", sender_keyword="sender")
-    def StartDiscovery(self, sender):
+    @dbus.service.method(ADAPTER, in_signature="", out_signature="", async_callbacks=("done", "fail"), sender_keyword="sender")
+    def StartDiscovery(self, done, fail, sender):
         told("StartDiscovery")
         if not self.props[ADAPTER]["Powered"]:
-            raise error("NotReady", "Resource Not Ready")
-        if sender in STATE["scans"]:
-            raise error("InProgress", "Operation already in progress")
+            return fail(error("NotReady", "Resource Not Ready"))
+        if sender in STATE["scans"] | STATE["starting"]:
+            return fail(error("InProgress", "Operation already in progress"))
+        STATE["starting"].add(sender)
+        return later(STATE["scan"], lambda: (self.start(sender), done()))
+
+    def start(self, sender):
+        STATE["starting"].discard(sender)
         STATE["scans"].add(sender)
         self.connection.watch_name_owner(sender, lambda owner: owner or self.stop(sender))
         self.UpdateProperties(ADAPTER, {"Discovering": dbus.Boolean(True)})
         for address, about in DEVICES.items():
-            if "new" in about or about.get("gone"):
-                later(about.get("new", 500), lambda a=address: STATE["scans"] and add_device(a))
+            if about.get("new") or about.get("gone"):
+                later(about.get("new") or 500, lambda a=address: STATE["scans"] and add_device(a))
 
     def stop(self, sender):
         if sender in STATE["scans"]:
@@ -275,6 +286,10 @@ class Device(DBusMockObject):
             agent.RequestConfirmation(me, dbus.UInt32(42317), reply_handler=answered("confirm"), error_handler=refused, **slow)
         elif wants == "pin":
             agent.RequestPinCode(me, reply_handler=answered("pin"), error_handler=refused, **slow)
+        elif wants == "hasty pin":
+            self.about()["pair"] = "pin"
+            agent.RequestPinCode(me, reply_handler=lambda _: None, error_handler=lambda _: None, **slow)
+            later(1500, lambda: (agent.Cancel(ignore_reply=True), self.finish(error("AuthenticationCanceled", "Authentication Canceled"))))
         elif wants == "passkey":
             agent.RequestPasskey(me, reply_handler=answered("passkey"), error_handler=refused, **slow)
         elif wants == "gives up":
@@ -374,6 +389,7 @@ def load(mock, parameters):
     if os.environ.get("DBUS_SYSTEM_BUS_ADDRESS", "").endswith("system_bus_socket") or "DBUS_SYSTEM_BUS_ADDRESS" not in os.environ:
         raise SystemExit("only on a private bus")
     mockobject.objects["/"] = mock
+    STATE.update(scan=parameters.get("scan", 0), set=parameters.get("set", 250))
     mock.AddObject("/org/bluez", "org.bluez.AgentManager1", {}, [], mock_class=Agents)
     if parameters.get("hides"):
         GLib.timeout_add(100, lambda: (plug(not blocked(), False), True)[1])

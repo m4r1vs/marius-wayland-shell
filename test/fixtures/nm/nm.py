@@ -6,7 +6,8 @@ were made or changed are in `nm.settings`, with the password: a test looks there
 A test changes the rest with methods of org.example.Radio, like
     dbus-send --system --print-reply --dest=org.freedesktop.NetworkManager /org/freedesktop org.example.Radio.Leave string:Guest
 Parameters: {"wifi": false} without an adapter, {"radio": false} with it turned off, {"hardware": false} with a switch that
-blocks it, {"empty": true} without networks, {"managed": false} with an adapter that is left to others"""
+blocks it, {"empty": true} without networks, {"managed": false} with an adapter that is left to others,
+{"first": 2500}: how long after the adapter is ready the first networks are found, 300 ms if it is not there"""
 
 import json
 import os
@@ -39,6 +40,8 @@ NETWORKS = [
     ("Studio", 82, 1, 0, PSK), ("Studio", 40, 1, 0, PSK), ("Café Nord", 67, 1, 0, PSK | SAE), ("Guest", 58, 0, 0, 0), ("", 50, 1, 0, PSK),
     ("Attic", 48, 1, PSK, PSK), ("campus", 44, 1, 0, EAP), ("Old Bridge", 35, 1, 0, 0), ("Future", 28, 1, 0, SAE), ("No Address", 22, 0, 0, 0),
     ("Two\nLines", 12, 0, 0, OWE), ("Loft", 8, 1, 0, PSK | SAE), ("Far Away", 4, 1, 0, PSK),
+    # Two access points of one network, and a name that turns the text around it, which is out of range as well
+    ("Mesh", 3, 1, 0, PSK), ("Mesh", 2, 1, 0, PSK), ("\u202eTurned", 1, 0, 0, 0),
 ]
 LATE = [("Late Riser", 60, 1, 0, PSK), ("Bus 42", 18, 0, 0, 0)]
 # The name of a connection is only a name: that of the attic is another one, and the VPN is no network of the list
@@ -47,7 +50,7 @@ CONNECTIONS = [
     ("Loft", "802-11-wireless", "Loft", "an old one", 20),
     ("Café Nord", "vpn", None, None, 100), ("Cable", "802-3-ethernet", None, None, 50),
 ]
-STATE = {"count": 0, "try": 0, "active": None, "secrets": {}, "timer": None}
+STATE = {"count": 0, "try": 0, "active": None, "secrets": {}, "timer": None, "first": 300}
 
 
 def told(line):
@@ -125,6 +128,8 @@ class Manager(DBusMockObject):
     def AddAndActivateConnection(self, settings, device, specific):
         name = point(specific)
         told(f"AddAndActivateConnection {name}")
+        if not the(specific):
+            raise error("Device.SpecificObjectNotFound", f"The access point {specific} was not in the scan list.")
         record("new", settings)
         security = settings.get("802-11-wireless-security", {})
         if security.get("key-mgmt") == "wpa-psk" and not 8 <= len(security.get("psk", "")) <= 64:
@@ -212,7 +217,7 @@ class Device(DBusMockObject):
         security = saved.settings.get("802-11-wireless-security", {})
         wrong = security.get("key-mgmt") in ("wpa-psk", "sae") and STATE["secrets"].get(connection) != PASSWORD
         steps = [(40, 0), (50, 0)]
-        if network == "Far Away" or not points:
+        if network in ("Far Away", "\u202eTurned") or not points:
             steps += [(50, 0), (120, 53)]
         elif wrong:
             steps += [(60, 8), (120, 7)]
@@ -248,10 +253,12 @@ class Device(DBusMockObject):
         told("RequestScan")
         if self.props[DEVICE]["State"] < 30:
             raise error("Device.NotAllowed", "Scanning not allowed while unavailable")
+        # What is late comes after the first networks, and the end after both
+        start = 500 if self.props[WIRELESS]["AccessPoints"] else max(500, STATE["first"] + 50)
         if not STATE.get("empty"):
             for n, network in enumerate(LATE):
-                later(500 + 200 * n, lambda w=network: self.props[DEVICE]["State"] >= 30 and w[0] not in map(point, self.props[WIRELESS]["AccessPoints"]) and appear(w))
-        later(1100, lambda: change(self, WIRELESS, {"LastScan": dbus.Int64(self.props[WIRELESS]["LastScan"] + 1000)}))
+                later(start + 200 * n, lambda w=network: self.props[DEVICE]["State"] >= 30 and w[0] not in map(point, self.props[WIRELESS]["AccessPoints"]) and appear(w))
+        later(start + 600, lambda: change(self, WIRELESS, {"LastScan": dbus.Int64(self.props[WIRELESS]["LastScan"] + 1000)}))
 
 
 def appear(network):
@@ -283,7 +290,7 @@ def radio(on):
     if on:
         # The supplicant needs a moment, and the first networks another one
         later(900, the(WLAN).state, 30)
-        later(1200, lambda: [appear(n) for n in NETWORKS])
+        later(900 + STATE["first"], lambda: [appear(n) for n in NETWORKS])
     else:
         the(WLAN).end(110, 2)
         the(WLAN).state(20, 2)
@@ -312,6 +319,12 @@ def plug(state):
 @dbus.service.method(RADIO, in_signature="s", out_signature="")
 def Leave(_self, name):
     leave([p for p in the(WLAN).props[WIRELESS]["AccessPoints"] if point(p) == name])
+
+
+@dbus.service.method(RADIO, in_signature="s", out_signature="")
+def LeaveBest(_self, name):
+    """The strongest access point of a network that has several"""
+    leave([max((p for p in the(WLAN).props[WIRELESS]["AccessPoints"] if point(p) == name), key=lambda p: the(p).props[POINT]["Strength"])])
 
 
 @dbus.service.method(RADIO, in_signature="si", out_signature="")
@@ -358,6 +371,7 @@ def load(mock, parameters):
         raise SystemExit("only on a private bus")
     mockobject.objects[MAIN_OBJ] = mock
     STATE["empty"] = parameters.get("empty", False)
+    STATE["first"] = parameters.get("first", 300)
     hardware = parameters.get("hardware", True)
     on = parameters.get("radio", True) and hardware
     add(ROOT, NM, {"WirelessEnabled": dbus.Boolean(on), "WirelessHardwareEnabled": dbus.Boolean(hardware), "State": dbus.UInt32(70)}, Manager)

@@ -5,7 +5,7 @@ use super::{bus::{self, *}, notify::notify, run};
 use crate::server::Backend;
 use gtk4::{gio, glib::{self, variant::ObjectPath}, prelude::*};
 use protocol::*;
-use std::{collections::BTreeMap, thread, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet}, thread, time::{Duration, Instant}};
 
 /// The menu does not exist until this is true
 pub const READY: bool = true;
@@ -29,6 +29,8 @@ const HARD: &str = "Bluetooth is blocked by a hardware switch";
 const PAIRING: Duration = Duration::from_secs(30);
 /// Only if BlueZ itself never answers. It gives up on a code after a minute
 const NEVER: i32 = 180_000;
+/// The property that shows a discovery
+const SCAN: &str = "Discovering";
 /// Nobody tells when a switch is moved, so it is asked for as long as that is what the page says
 const AGAIN: Duration = Duration::from_secs(2);
 /// Signals come in groups, like an adapter and then all of its devices. The window gets the end of a group, or this much later
@@ -48,6 +50,8 @@ struct Work {
     asked: bool,
     /// Why it does not work, if we know better than BlueZ. An empty one is what the user wanted
     why: Option<String>,
+    /// It was paired just now, and this connects what it can do
+    paired: bool,
     /// The device as it was, as BlueZ can lose it while it pairs
     about: Interfaces,
 }
@@ -70,7 +74,7 @@ enum Order {
     Answer(Reply), Notify(String),
 }
 /// How it went
-enum Done { Block(Block), On(Result<(), String>), Scan(bool, Answer<()>), Set(&'static str, Answer<()>), Device(String, Answer<()>) }
+enum Done { Block(Block), On(Result<(), String>), Scan(bool, Answer<()>), Set(String, &'static str, Answer<()>), Device(String, Answer<()>) }
 
 #[derive(Debug, Clone, PartialEq)]
 enum At { Main, Device(String) }
@@ -91,6 +95,8 @@ struct Menu {
     turning: Option<bool>,
     /// The discovery is ours
     scan: bool,
+    /// Switches that BlueZ has not answered yet, by path and property. Until then nobody knows what another press means
+    setting: BTreeSet<(String, &'static str)>,
     /// By the path of the device
     work: BTreeMap<String, Work>,
     question: Option<Question>,
@@ -111,11 +117,18 @@ struct Device { address: String, name: String, named: bool, icon: &'static str, 
 fn yes(of: Option<&Properties>, name: &str) -> Option<bool> { of?.get(name)?.get() }
 fn text(of: Option<&Properties>, name: &str) -> Option<String> { of?.get(name)?.get() }
 
-/// A device can send any name: without what is no text, or what turns the direction of the text around it
-fn clean(name: &str) -> String {
-    let odd = |c: char| c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    name.chars().filter(|c| !odd(*c)).collect::<String>().trim().into()
+/// What turns the direction of the text around it. Names of devices and networks can have it in them
+pub(super) fn turns(c: char) -> bool { matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') }
+/// A device can send any name: without what is no text
+fn clean(name: &str) -> String { name.chars().filter(|c| !c.is_control() && !turns(*c)).collect::<String>().trim().into() }
+/// For a sentence, which has to stay one: a name can have 248 bytes, and what a service says can be of any length
+pub(super) fn brief(text: &str, most: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= most { text } else { format!("{}…", text.chars().take(most - 1).collect::<String>().trim_end()) }
 }
+/// With the longest usual reason this is still one line in the window
+const NAME: usize = 28;
+pub(super) const REASON: usize = 100;
 
 fn icon(name: &str) -> &'static str {
     match name {
@@ -209,13 +222,17 @@ fn reason(fault: &Fault) -> String {
         ("Blocked", _) => "it is blocked",
         ("DoesNotExist", _) => "it is gone",
         (_, "") => return fault.name.clone(),
-        _ => return text.into(),
+        _ => return brief(text, REASON),
     }.into()
+}
+/// The same for the adapter, which is no device that is connected
+fn trouble(fault: &Fault) -> String {
+    if matches!(fault.name.as_str(), "org.bluez.Error.InProgress" | "org.bluez.Error.Busy") { "Bluetooth is busy".into() } else { reason(fault) }
 }
 
 impl Menu {
     fn new() -> Self {
-        Self { service: Service::Asking, objects: BTreeMap::new(), seen: vec![], adapter: None, block: None, asking: false, turning: None, scan: false, work: BTreeMap::new(), question: None, at: At::Main,
+        Self { service: Service::Asking, objects: BTreeMap::new(), seen: vec![], adapter: None, block: None, asking: false, turning: None, scan: false, setting: BTreeSet::new(), work: BTreeMap::new(), question: None, at: At::Main,
             closed: false, select: None, afresh: false, view: None, rows: vec![], out: vec![], orders: vec![] }
     }
 
@@ -227,6 +244,8 @@ impl Menu {
     fn device(&self, path: &str) -> Option<Device> {
         self.objects.get(path).filter(|o| o.contains_key(DEVICE)).or_else(|| self.work.get(path).map(|w| &w.about)).map(Device::new)
     }
+    fn sets(&self, path: &str, property: &'static str) -> bool { self.setting.contains(&(path.to_string(), property)) }
+    fn gone(&self) -> bool { matches!(self.service, Service::Gone(_)) }
     fn doing(&self, path: &str) -> Option<Doing> { self.work.get(path).map(|w| w.doing) }
 
     /// Connected ones, then paired ones, then what a scan has found, there with those last that nobody can recognize
@@ -290,7 +309,7 @@ impl Menu {
             (self.at, self.afresh) = (At::Main, true);
             // The page still has its name
             let name = self.view.as_ref().filter(|v| v.id.starts_with("device:")).and_then(|v| v.placeholder.clone()).unwrap_or_else(|| "The device".into());
-            if !self.closed { self.fail(format!("{name} is not there any more")) }
+            if !self.closed { self.fail(format!("{} is not there any more", brief(&name, NAME))) }
         }
     }
     fn ask_block(&mut self) { if !std::mem::replace(&mut self.asking, true) { self.orders.push(Order::AskBlock) } }
@@ -319,8 +338,10 @@ impl Menu {
         if let Some(question) = &self.question { return self.code(question, plain) }
         if let At::Device(path) = &self.at && let Some(d) = self.device(path) {
             let doing = self.doing(path);
+            let mut tiles = d.tiles(doing);
+            if self.sets(path, "Trusted") { tiles[2].state.push(State::Busy) }
             let status = d.battery.map_or(d.address.clone(), |battery| format!("{battery}% · {}", d.address));
-            return (View { id: d.id(), parent: Some("main".into()), layout: Layout::Tiles, columns: 3, icon: Icon::name(d.icon), busy: doing.is_some(), status: Some(status), placeholder: Some(d.name.clone()), ..plain }, d.tiles(doing));
+            return (View { id: d.id(), parent: Some("main".into()), layout: Layout::Tiles, columns: 3, icon: Icon::name(d.icon), busy: doing.is_some(), status: Some(status), placeholder: Some(d.name.clone()), ..plain }, tiles);
         }
         let devices = self.devices();
         let connected = devices.iter().filter(|(_, d)| d.connected).count();
@@ -328,8 +349,13 @@ impl Menu {
         let scan = self.scan || self.is("Discovering");
         let mut power = switch("power-off", "Power", "switch-on", true);
         if self.turning == Some(false) { (power.hint, power.state) = (Some("Turning off…".into()), vec![State::Busy]) }
-        let switches = [("scan", "Scan", scan), ("pairable", "Pairable", self.is("Pairable")), ("discoverable", "Discoverable", self.is("Discoverable"))];
-        let switches = [power].into_iter().chain(switches.map(|(id, title, on)| switch(id, title, if on { "switch-on" } else { "switch-off" }, on)));
+        let waits = |property| self.adapter.as_ref().is_some_and(|path| self.sets(path, property));
+        let switches = [("scan", "Scan", scan, waits(SCAN)), ("pairable", "Pairable", self.is("Pairable"), waits("Pairable")), ("discoverable", "Discoverable", self.is("Discoverable"), waits("Discoverable"))];
+        let switches = [power].into_iter().chain(switches.map(|(id, title, on, waits)| {
+            let mut row = switch(id, title, if on { "switch-on" } else { "switch-off" }, on);
+            if waits { row.state.push(State::Busy) }
+            row
+        }));
         let rows = devices.iter().map(|(path, d)| d.row(self.doing(path))).chain(switches.map(|row| Row { section: Some("Switches".into()), ..row })).collect();
         (View { status: Some(status), busy: scan, ..main }, rows)
     }
@@ -338,6 +364,7 @@ impl Menu {
     fn code(&self, question: &Question, plain: View) -> (View, Vec<Row>) {
         let (name, id, icon) = self.device(&question.path).map_or(("the device".into(), String::new(), "bluetooth"), |d| (d.name.clone(), d.id(), d.icon));
         let view = View { id: format!("code:{id}"), parent: Some(id), icon: Icon::name(icon), placeholder: Some(format!("Pair with {name}")), ..plain };
+        let name = brief(&name, NAME);
         let answers = |yes: &str| vec![Row { icon: Icon::name("check"), ..Row::new("yes", yes) }, Row { icon: Icon::name("cancel"), ..Row::new("no", "No") }];
         let body = |caption: String, code: &str, detail: Option<String>| Some(Body { caption: Some(caption), text: Some(code.into()), detail, size: Size::Large, ..Default::default() });
         match &question.kind {
@@ -374,8 +401,8 @@ impl Menu {
         (self.view, self.rows) = (Some(view), rows);
     }
 
-    /// In the window, or as a notification if that is gone
-    fn fail(&mut self, text: String) { if self.closed { self.orders.push(Order::Notify(text)) } else { self.out.push(ToShell::Error(Failure { text })) } }
+    /// In the window, or as a notification if that is gone. Without BlueZ the page itself says why nothing works
+    fn fail(&mut self, text: String) { if self.closed { self.orders.push(Order::Notify(text)) } else if !self.gone() { self.out.push(ToShell::Error(Failure { text })) } }
 
     // ---- What the user does
 
@@ -385,6 +412,8 @@ impl Menu {
     fn pick(&mut self, pick: &Pick) {
         if !self.sees(&pick.view) { return }
         if self.question.is_some() { return self.answer(if pick.id == "yes" { Reply::Yes } else { Reply::Rejected }) }
+        // What was typed was to find this one, and would hide the others: what a scan finds, or what else a device can do
+        (self.afresh, self.select) = (true, Some(pick.id.clone()));
         match (pick.id.as_str(), self.at.clone(), self.adapter.clone()) {
             ("power-on", ..) if self.turning.is_none() => { self.turning = Some(true); self.orders.push(Order::TurnOn) }
             // One that is connected without being paired is paired, not disconnected: BlueZ rejects those sooner or later
@@ -396,22 +425,27 @@ impl Menu {
                 // Only if that is what the tile has asked about
                 if bonded == (pick.action == "forget") { self.start(&path, if bonded { Doing::Forgetting } else { Doing::Pairing { connect: false } }) }
             }
-            ("trusted", At::Device(path), _) => { let on = !self.device(&path).is_some_and(|d| d.trusted); self.orders.push(Order::Set { path, property: "Trusted", on }) }
+            ("trusted", At::Device(path), _) => { let on = !self.device(&path).is_some_and(|d| d.trusted); self.set(path, "Trusted", on) }
             (id, At::Main, _) if id.starts_with("device:") => {
                 let path = self.devices().into_iter().find(|(_, d)| d.id() == id).map(|(path, _)| path.clone());
                 if let Some(path) = path { self.at = At::Device(path); self.select = Some("connected".into()) }
             }
             ("power-off", At::Main, Some(path)) if self.turning.is_none() => { self.turning = Some(false); self.orders.push(Order::Set { path, property: "Powered", on: false }) }
-            ("scan", At::Main, Some(_)) => self.orders.push(Order::Scan(!(self.scan || self.is("Discovering")))),
-            ("pairable", At::Main, Some(path)) => self.orders.push(Order::Set { path, property: "Pairable", on: !self.is("Pairable") }),
-            ("discoverable", At::Main, Some(path)) => self.orders.push(Order::Set { path, property: "Discoverable", on: !self.is("Discoverable") }),
+            ("scan", At::Main, Some(path)) => if self.setting.insert((path, SCAN)) { self.orders.push(Order::Scan(!(self.scan || self.is(SCAN)))) },
+            ("pairable", At::Main, Some(path)) => self.set(path, "Pairable", !self.is("Pairable")),
+            ("discoverable", At::Main, Some(path)) => self.set(path, "Discoverable", !self.is("Discoverable")),
             _ => {}
         }
     }
 
+    /// Not again before there is an answer
+    fn set(&mut self, path: String, property: &'static str, on: bool) {
+        if self.setting.insert((path.clone(), property)) { self.orders.push(Order::Set { path, property, on }) }
+    }
+
     fn start(&mut self, path: &str, doing: Doing) {
         let Some(about) = self.objects.get(path).filter(|_| !self.work.contains_key(path)).cloned() else { return };
-        self.work.insert(path.into(), Work { doing, since: Instant::now(), asked: false, why: None, about });
+        self.work.insert(path.into(), Work { doing, since: Instant::now(), asked: false, why: None, paired: false, about });
         let path = path.to_string();
         self.orders.push(match doing { Doing::Connecting => Order::Connect(path), Doing::Disconnecting => Order::Disconnect(path), Doing::Pairing { .. } => Order::Bond(path), Doing::Forgetting => Order::Forget(path) });
     }
@@ -468,6 +502,8 @@ impl Menu {
         // BlueZ asks one question at a time, so the last one is over
         self.at = At::Device(path.clone());
         self.question = Some(Question { path, kind });
+        // Without the code of an earlier try, which the window would put back
+        self.afresh |= !shows;
         shows.then_some(Reply::Yes)
     }
 
@@ -498,6 +534,11 @@ impl Menu {
     // ---- How it went
 
     fn done(&mut self, done: Done) {
+        match &done {
+            Done::Scan(..) => self.setting.retain(|(_, property)| *property != SCAN),
+            Done::Set(path, name, _) => { self.setting.remove(&(path.clone(), *name)); }
+            _ => {}
+        }
         match done {
             Done::Block(block) => { self.asking = false; if !self.powered() { self.block = Some(block) } }
             Done::On(result) => {
@@ -517,10 +558,10 @@ impl Menu {
             Done::Scan(_, Err(_)) if self.closed => {}
             // The discovery of somebody else cannot be ended
             Done::Scan(false, Err(fault)) if fault.text == "No discovery started" => { self.scan = false; self.fail("Another program is scanning".into()) }
-            Done::Scan(on, Err(fault)) => self.fail(format!("Could not {} the scan: {}", if on { "start" } else { "end" }, reason(&fault))),
-            Done::Set(name, result) => {
+            Done::Scan(on, Err(fault)) => self.fail(format!("Could not {} the scan: {}", if on { "start" } else { "end" }, trouble(&fault))),
+            Done::Set(_, name, result) => {
                 if name == "Powered" { self.turning = None }
-                if let Err(fault) = result { self.fail(match name { "Powered" => format!("Could not turn off Bluetooth: {}", reason(&fault)), name => format!("Could not change {name}: {}", reason(&fault)) }) }
+                if let Err(fault) = result { self.fail(match name { "Powered" => format!("Could not turn off Bluetooth: {}", trouble(&fault)), name => format!("Could not change {name}: {}", trouble(&fault)) }) }
             }
             Done::Device(path, result) => self.finished(&path, result),
         }
@@ -533,7 +574,10 @@ impl Menu {
         let mut problem = None;
         match (result, work.why) {
             // Also if BlueZ calls it connected, which only means that the two have talked while they paired
-            (Ok(()), _) if work.doing == (Doing::Pairing { connect: true }) => self.start(path, Doing::Connecting),
+            (Ok(()), _) if work.doing == (Doing::Pairing { connect: true }) => {
+                self.start(path, Doing::Connecting);
+                if let Some(work) = self.work.get_mut(path) { work.paired = true }
+            }
             (Ok(()), _) if work.doing == Doing::Forgetting => {
                 self.objects.remove(path);
                 if self.at == At::Device(path.into()) {
@@ -547,9 +591,12 @@ impl Menu {
             (Ok(()), _) => {}
             // The user did not want it any more
             (Err(_), Some(why)) if why.is_empty() => {}
+            // It is paired and connected, which is all that a device can do that has nothing for this computer. Others
+            // connect the rest themselves at the same time
+            (Err(_), _) if work.paired && device.connected => {}
             (Err(fault), why) => {
                 let what = match work.doing { Doing::Connecting => "connect to", Doing::Disconnecting => "disconnect", Doing::Pairing { .. } => "pair with", Doing::Forgetting => "forget" };
-                problem = Some(format!("Could not {what} {}: {}", device.name, why.unwrap_or_else(|| reason(&fault))));
+                problem = Some(format!("Could not {what} {}: {}", brief(&device.name, NAME), if self.gone() { NOT_RUNNING.into() } else { why.unwrap_or_else(|| reason(&fault)) }));
             }
         }
         self.changed();
@@ -561,7 +608,7 @@ impl Menu {
         self.closed = true;
         if self.question.as_ref().is_some_and(|q| !matches!(q.kind, Kind::Show { .. })) { self.answer(Reply::Canceled) }
         self.question = None;
-        if self.scan { self.orders.push(Order::Scan(false)) }
+        if self.scan && !self.setting.iter().any(|(_, property)| *property == SCAN) { self.orders.push(Order::Scan(false)) }
     }
 }
 
@@ -675,7 +722,7 @@ pub fn bluetooth(window: &Backend) {
                     Order::AskBlock => Box::new(|_| Done::Block(blocked())),
                     Order::TurnOn => Box::new(move |bus| Done::On(bus.map_err(|fault| reason(&fault)).and_then(|bus| turn_on(&bus, adapter)))),
                     Order::Scan(on) => Box::new(move |_| Done::Scan(on, call(&ours, BLUEZ, &adapter.unwrap_or_default(), ADAPTER, if on { "StartDiscovery" } else { "StopDiscovery" }, None, SHORT).map(|_| ()))),
-                    Order::Set { path, property, on } => Box::new(move |bus| Done::Set(property, bus.and_then(|bus| bus::set(&bus, BLUEZ, &path, if property == "Trusted" { DEVICE } else { ADAPTER }, property, &on.to_variant())))),
+                    Order::Set { path, property, on } => Box::new(move |bus| { let result = bus.and_then(|bus| bus::set(&bus, BLUEZ, &path, if property == "Trusted" { DEVICE } else { ADAPTER }, property, &on.to_variant())); Done::Set(path, property, result) }),
                     Order::Bond(path) => Box::new(move |_| { let result = bond(&ours, &path); Done::Device(path, result) }),
                     Order::Connect(path) => Box::new(move |bus| { let result = bus.and_then(|bus| call(&bus, BLUEZ, &path, DEVICE, "Connect", None, LONG)).map(|_| ()); Done::Device(path, result) }),
                     Order::Disconnect(path) => Box::new(move |bus| { let result = bus.and_then(|bus| call(&bus, BLUEZ, &path, DEVICE, "Disconnect", None, LONG)).map(|_| ()); Done::Device(path, result) }),
@@ -706,7 +753,11 @@ pub fn bluetooth(window: &Backend) {
                 Happened::Job(done) => {
                     jobs -= 1;
                     // The signals of what it has changed may not be here yet
-                    if !matches!(done, Done::Block(_)) && let Ok(found) = objects(&bus, BLUEZ, "/") { menu.load(Ok(found)) }
+                    if !matches!(done, Done::Block(_)) {
+                        let found = objects(&bus, BLUEZ, "/");
+                        // One that only takes too long has not lost anything
+                        if found.as_ref().err().is_none_or(Fault::absent) { menu.load(found) }
+                    }
                     menu.done(done);
                 }
                 Happened::Closed => menu.close(),
@@ -801,6 +852,7 @@ mod tests {
         menu.done(Done::Device(path(1), Err(fault("Failed", "br-connection-busy"))));
         assert_eq!(error(&told(&mut menu)), Some("Could not disconnect Mouse: it is busy with another connection"));
         assert_eq!(pick(&mut menu, "trusted", "select"), [Order::Set { path: path(1), property: "Trusted", on: true }]);
+        menu.done(Done::Set(path(1), "Trusted", Ok(())));
         menu.back("device:AA:01");
         assert!(matches!(&told(&mut menu)[0], ToShell::View(v) if v.id == "main" && v.select.as_deref() == Some("device:AA:01")));
         // Connected, but not bonded: that is not a device to disconnect
@@ -863,7 +915,10 @@ mod tests {
         for wrong in ["", "12a", "+12", "1234567"] { menu.submit("code:device:AA:01", wrong); assert!(error(&told(&mut menu)).is_some() && orders(&mut menu).is_empty(), "{wrong}") }
         menu.submit("code:device:AA:01", "004711");
         assert_eq!(orders(&mut menu), [Order::Answer(Reply::Passkey(4711))]);
-        ask(&mut menu, "RequestPinCode", one.clone());
+        for _ in 0..2 {
+            menu.asked("RequestPinCode", &one);
+            assert!(matches!(told(&mut menu).as_slice(), [ToShell::View(v)] if v.id == "code:device:AA:01" && v.query.as_deref() == Some("")), "without what was typed before, also on the same page");
+        }
         menu.submit("code:device:AA:01", "0000");
         assert_eq!(orders(&mut menu), [Order::Answer(Reply::Pin("0000".into()))]);
         // To type there
@@ -953,6 +1008,102 @@ mod tests {
         menu.load(Ok(Objects::new()));
         told(&mut menu);
         assert_eq!(page(&menu).id, "off");
+    }
+
+    /// The view with which the window is told to empty its field, and what is selected then
+    fn emptied(all: &[ToShell]) -> Option<&str> { all.iter().find_map(|m| if let ToShell::View(v) = m { v.query.as_deref().filter(|q| q.is_empty()).and(v.select.as_deref()) } else { None }) }
+
+    #[test]
+    fn switches() {
+        let mut menu = with(&[(1, "Mouse", "pb"), (2, "Phone", "")]);
+        let press = |menu: &mut Menu, id: &str| { let view = page(menu).id.clone(); menu.pick(&Pick { view, id: id.into(), ..Default::default() }); told(menu) };
+        let busy = |menu: &Menu, id: &str| row(menu, id).state.contains(&State::Busy);
+        // The text that has found the switch would hide what a scan finds
+        assert_eq!(emptied(&press(&mut menu, "scan")), Some("scan"));
+        assert_eq!((orders(&mut menu), busy(&menu, "scan")), (vec![Order::Scan(true)], true));
+        press(&mut menu, "scan");
+        assert_eq!(orders(&mut menu), [], "nobody knows yet what a second one would mean");
+        menu.done(Done::Scan(true, Err(fault("InProgress", "Operation already in progress"))));
+        assert_eq!((error(&told(&mut menu)), busy(&menu, "scan")), (Some("Could not start the scan: Bluetooth is busy"), false), "not with a connection, as that is about devices");
+        for (id, property) in [("pairable", "Pairable"), ("discoverable", "Discoverable")] {
+            assert_eq!(emptied(&press(&mut menu, id)), Some(id), "it stays selected");
+            assert!(matches!(orders(&mut menu).as_slice(), [Order::Set { property: p, .. }] if *p == property) && busy(&menu, id));
+            press(&mut menu, id);
+            assert_eq!(orders(&mut menu), []);
+            menu.done(Done::Set(HCI.into(), property, Ok(())));
+            told(&mut menu);
+            assert!(!busy(&menu, id));
+        }
+        assert_eq!(emptied(&press(&mut menu, "device:AA:01")), Some("connected"), "and not what was typed there the last time");
+        assert_eq!(emptied(&press(&mut menu, "trusted")), Some("trusted"));
+        assert_eq!((orders(&mut menu).len(), busy(&menu, "trusted")), (1, true));
+        press(&mut menu, "trusted");
+        assert_eq!(orders(&mut menu), []);
+        // Of this device only
+        menu.back("device:AA:01");
+        told(&mut menu);
+        pick(&mut menu, "device:AA:02", "select");
+        assert!(!busy(&menu, "trusted"));
+        // The end of a scan is on its way already
+        let mut menu = with(&[]);
+        menu.scan = true;
+        press(&mut menu, "scan");
+        assert_eq!(orders(&mut menu), [Order::Scan(false)]);
+        menu.close();
+        assert_eq!(orders(&mut menu), []);
+    }
+
+    #[test]
+    fn long_names() {
+        let mut menu = with(&[(1, &"Überlang 🎧 ".repeat(20), "pb")]);
+        pick(&mut menu, "device:AA:01", "select");
+        pick(&mut menu, "connected", "select");
+        menu.done(Done::Device(path(1), Err(fault("Failed", "br-connection-page-timeout"))));
+        assert_eq!(error(&told(&mut menu)), Some("Could not connect to Überlang 🎧 Überlang 🎧 Überl…: it is turned off or too far away"));
+        assert_eq!(page(&menu).placeholder.as_deref().map(|p| p.chars().count()), Some(219), "the window cuts this one itself");
+        let long = reason(&fault("Failed", &"no luck\n".repeat(200)));
+        assert!(long.chars().count() <= REASON && long.starts_with("no luck no luck") && long.ends_with('…'), "{long}");
+        assert_eq!((brief("a b", 3), brief("a bc", 3)), ("a b".into(), "a…".into()));
+    }
+
+    #[test]
+    fn paired_and_connected() {
+        let gone = || Err(fault("Failed", "br-connection-profile-unavailable"));
+        let mut menu = with(&[(1, "Frame", "")]);
+        pick(&mut menu, "device:AA:01", "select");
+        let pair = |menu: &mut Menu, connected| {
+            assert_eq!(pick(menu, "connected", "select"), [Order::Bond(path(1))]);
+            for (name, on) in [("Connected", connected), ("Paired", true), ("Bonded", true)] { change(menu, 1, name, on) }
+            menu.done(Done::Device(path(1), Ok(())));
+            assert_eq!(orders(menu), [Order::Connect(path(1))]);
+            menu.done(Done::Device(path(1), gone()));
+            let told = told(menu);
+            error(&told).map(String::from)
+        };
+        assert_eq!(pair(&mut menu, true), None, "the tile says that it is connected");
+        change(&mut menu, 1, "Bonded", false);
+        assert_eq!(pair(&mut menu, false).as_deref(), Some("Could not connect to Frame: nothing on this computer can use it"));
+        // Without having been paired it is the only thing that was asked for
+        assert_eq!(pick(&mut menu, "connected", "select"), [Order::Connect(path(1))]);
+        change(&mut menu, 1, "Connected", true);
+        menu.done(Done::Device(path(1), gone()));
+        assert!(error(&told(&mut menu)).is_some());
+    }
+
+    #[test]
+    fn bluez_ends_while_it_pairs() {
+        let late = || Err(Fault { name: "org.freedesktop.DBus.Error.NoReply".into(), text: "Message recipient disconnected".into() });
+        for closed in [false, true] {
+            let mut menu = with(&[(1, "Phone", "")]);
+            pick(&mut menu, "device:AA:01", "select");
+            pick(&mut menu, "paired", "select");
+            if closed { menu.close() }
+            menu.signal(Signal::Service(false));
+            menu.done(Done::Device(path(1), late()));
+            let all = told(&mut menu);
+            assert_eq!(error(&all), None, "the phone is not the problem");
+            if closed { assert_eq!(orders(&mut menu), [Order::Notify(format!("Could not pair with Phone: {NOT_RUNNING}"))]) } else { assert_eq!(page(&menu).empty.as_deref(), Some(NOT_RUNNING)) }
+        }
     }
 
     #[test]

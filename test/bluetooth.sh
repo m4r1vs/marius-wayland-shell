@@ -23,6 +23,7 @@ part() {
 
   ok "the system bus of the machine is not there" "$(in_box '[ -e /run/dbus/system_bus_socket ] && echo there; env -u DBUS_SYSTEM_BUS_ADDRESS dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>&1 | grep -c "Failed to open connection"')" 1
   ok "the shell has the private one" "$(in_box 'for p in /proc/[0-9]*; do case $(readlink $p/exe) in */wayland-shell-daemon) tr "\0" "\n" <$p/environ | grep ^DBUS_SYSTEM_BUS_ADDRESS= ;; esac; done')" DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/sbx/bus
+  ok "and none of the machine where it is by default" "$(in_box 'for p in /proc/[0-9]*; do case $(readlink $p/exe) in */wayland-shell-daemon) [ -e $p/root/run/dbus/system_bus_socket ] || [ -e $p/root/var/run/dbus/system_bus_socket ] && echo there || echo none ;; esac; done')" none
   ok "there is no BlueZ yet" "$(owner)" ""
   [ "$bad" = 0 ] || exit 97
 
@@ -50,23 +51,28 @@ part() {
   bluez; open; key gamepad; combo enter; shot bluetooth-unbonded; combo enter 5; did "one that is connected but not bonded is paired" "RemoveDevice AA:00:00:00:00:04,StartDiscovery,StopDiscovery,discovery ended,Pair AA:00:00:00:00:04,set Trusted on,Connect AA:00:00:00:00:04"; shot bluetooth-bonded
 
   # The switches
-  open; key pairable; combo enter; combo enter; did "pairable off and on, on the same page" "set Pairable off,set Pairable on"
+  open; key pairable; combo enter 0.6; did "pairable off" "set Pairable off"; combo enter 0.6; did "and on, as it stays selected" "set Pairable on"
+  bluez '{"set": 900}'; open; key pairable; combo enter 0.1; combo enter 0.1; shot bluetooth-pairable; sleep 1; did "two quick presses are one" "set Pairable off"; bluez
   open; key discover; combo enter; did "discoverable" "set Discoverable on"
-  open; key scan; combo enter; key -k BackSpace -k BackSpace -k BackSpace -k BackSpace; sleep 1.2; shot bluetooth-scan; did "scan" "StartDiscovery"
+  open; key scan; combo enter 1.5; shot bluetooth-scan; did "scan" "StartDiscovery"
   radio Leave string:$id:07; radio Leave string:$id:05; shot bluetooth-left; combo esc; did "the scan ends with the window" "StopDiscovery,discovery ended"
+  bluez '{"scan": 700}'; open; key scan; combo enter 0.1; combo enter 0.1; shot bluetooth-scan-starts; sleep 1.2; shot bluetooth-scan-once; did "two quick presses start one scan" "StartDiscovery"
 
   # Pairing. The keyboard has nobody to ask, the others need an answer
-  find() { open; key scan; combo enter 1.6; key -k BackSpace -k BackSpace -k BackSpace -k BackSpace; key "$1"; combo enter; calls >/dev/null; }
+  # What was typed to find the switch is gone after it was used, so the device can be typed at once
+  find() { open; key scan; combo enter 1.6; key "$1"; combo enter; calls >/dev/null; }
   bluez; find phone; combo enter 0.3; shot bluetooth-pairing; sleep 0.8; shot bluetooth-confirm; combo enter 1.2; did "the same code: yes" "Pair $id:01,answer confirm yes,set Trusted on,Connect $id:01"; shot bluetooth-paired
   bluez; find phone; combo enter 1; combo down; combo enter 0.6; did "the same code: no" "Pair $id:01,refused org.bluez.Error.Rejected"; shot bluetooth-refused
   combo enter 1; key -k BackSpace; sleep 0.4; did "going back cancels" "Pair $id:01,refused org.bluez.Error.Canceled"
   bluez; find car; combo right; combo enter 1; shot bluetooth-pin; key 0000; combo enter 1.2; did "a code to type" "Pair $id:03,answer pin 0000,set Trusted on"
   bluez; find car; combo enter 1; key 1111; combo enter 1.2; did "a wrong one" "Pair $id:03,answer pin 1111"; shot bluetooth-wrong
+  combo enter 1; shot bluetooth-pin-again; key 0000; combo enter 1.2; did "asked again, nothing of the wrong one is left" "Pair $id:03,answer pin 0000,set Trusted on,Connect $id:03"
+  bluez; find hasty; combo right; combo enter 1; key 12; sleep 1.2; shot bluetooth-hasty; combo enter 1; key 0000; combo enter 1.2; did "nor of a half typed one" "Pair $id:08,Pair $id:08,answer pin 0000,set Trusted on"
   bluez; find printer; combo enter 1; key 47a; combo enter; shot bluetooth-letters; did "only digits" "Pair $id:04"; key -k BackSpace -k 1 -k 1; combo enter 2.4; did "a number to type, then it connects" "answer passkey 4711,set Trusted on,Connect BB:00:00:00:00:04"
   bluez; find desk; combo enter 1; shot bluetooth-type; sleep 1.2; shot bluetooth-typing; sleep 3; did "a code for the keyboard" "Pair $id:02,set Trusted on,Connect $id:02"; shot bluetooth-typed
   bluez; find desk; combo enter 1; key -k BackSpace; sleep 0.4; did "which can be cancelled" "Pair $id:02,CancelPairing $id:02"
   bluez; find doorbell; combo enter 3; shot bluetooth-gave-up; did "the device gives up" "Pair $id:07"
-  bluez; find frame; combo enter 3; shot bluetooth-no-profile; did "paired, but nothing can use it" "Pair $id:06,set Trusted on,Connect $id:06"
+  bluez; find frame; combo enter 3; shot bluetooth-no-profile; did "paired and connected, although nothing can use it" "Pair $id:06,set Trusted on,Connect $id:06"
   bluez; find phone; combo right; combo enter 1; combo esc 0.6; did "closing the window cancels a question" "Pair $id:01,refused org.bluez.Error.Canceled,StopDiscovery,discovery ended"; ok "without a notification" "$(notified)" ""
 
   # Devices and the adapter come and go
@@ -75,6 +81,11 @@ part() {
   radio Power boolean:false; shot bluetooth-off; radio Power boolean:true; shot bluetooth-on-again
   radio Plug boolean:false; sleep 0.3; shot bluetooth-no-adapter; radio Plug boolean:true; combo enter; combo enter 1.5; did "the adapter is back, and works" "Disconnect AA:00:00:00:00:01"
   in_box 'kill $(cat /tmp/sbx/bluez.pid); rm /tmp/sbx/bluez.pid'; sleep 0.4; shot bluetooth-died; ok "BlueZ ends, the menu does not" "$(state menu)" bluetooth
+  bluez; find phone; combo enter 1; in_box 'kill $(cat /tmp/sbx/bluez.pid); rm /tmp/sbx/bluez.pid'; sleep 0.6; shot bluetooth-died-pairing; ok "also while a device is paired" "$(state menu)" bluetooth
+
+  # A name as long as possible: the window is as wide as ever
+  wide() { magick "$SHOTS/$1.png" -trim -format %w info:; }
+  bluez; open; key kitchen; combo enter; shot bluetooth-short; radio Come string:$id:09; open; key lang; combo enter; combo enter 1.5; shot bluetooth-long; ok "a long name does not widen the window" "$(wide bluetooth-long)" "$(wide bluetooth-short)"; calls >/dev/null
 
   # Off, blocked by a program, blocked by a switch
   bluez; open; key power; combo enter 0.1; shot bluetooth-turning-off; sleep 0.6; did "power off" "set Powered off"; combo enter 0.1; shot bluetooth-turning-on; sleep 1; did "turn on" "set Powered on"; ok "without rfkill, as nothing was blocked" "$(asked)" 0; shot bluetooth-turned-on
