@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<!-- Host compositor that nobody sees: no decorations, no gaps, no keybinds -->
+<labwc_config>
+  <core><decoration>client</decoration><gap>0</gap></core>
+</labwc_config>

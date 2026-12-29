@@ -1,0 +1,4 @@
+#!/bin/sh
+# Does nothing in the sandbox but leave a trace
+echo "$(basename "$0") $*" >> /tmp/sbx/log/stubs.log
+exit 1

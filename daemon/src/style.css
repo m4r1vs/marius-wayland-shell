@@ -1,0 +1,64 @@
+/* The palette comes in front of this as variables, see main.rs */
+* { font-weight: 600; }
+window { background: none; color: var(--on-surface); }
+
+.search, .panel { --accent: var(--primary); --on-accent: var(--on-primary); --accent-container: var(--primary-container); --on-accent-container: var(--on-primary-container); }
+.secondary { --accent: var(--secondary); --on-accent: var(--on-secondary); --accent-container: var(--secondary-container); --on-accent-container: var(--on-secondary-container); }
+.tertiary { --accent: var(--tertiary); --on-accent: var(--on-tertiary); --accent-container: var(--tertiary-container); --on-accent-container: var(--on-tertiary-container); }
+.off { --accent: var(--outline); --on-accent: var(--surface); --accent-container: var(--surface-container-highest); --on-accent-container: var(--on-surface); }
+
+.search, .panel { border-radius: 44px; box-shadow: 0 10px 40px rgb(0 0 0 / 32%); }
+.search { padding: 0 36px 0 12px; background: var(--accent-container); color: var(--on-accent-container); transition: background-color 200ms, color 200ms; }
+.search blob { color: var(--accent); transition: color 200ms; }
+.search overlay label { color: var(--on-accent); font-size: 28px; }
+.search text { font-size: 28px; caret-color: var(--accent); }
+.search text placeholder { color: inherit; }
+.status { font-size: 18px; font-weight: 500; font-feature-settings: "tnum"; }
+.status.confirm { padding: 8px 18px; margin-right: -16px; border-radius: 24px; background: var(--error); color: var(--on-error); font-weight: 600; }
+
+.panel { padding: 12px; background: var(--surface); transition: background-color 200ms; }
+.note { padding: 18px 28px; font-size: 18px; font-weight: 500; border-radius: 32px; color: var(--on-surface-variant); }
+.note.error { margin-bottom: 4px; background: var(--error-container); color: var(--on-error-container); }
+stage { border-radius: 32px; }
+
+.row, .tile {
+  border-radius: 8px; background: var(--surface-container); color: var(--on-surface);
+  transition: border-radius var(--corners), background-color 150ms, color 150ms;
+}
+.row { padding: 0 28px 0 10px; }
+.row .mark { margin-right: 12px; }
+.row > box:first-child, .row > .mark:not(:first-child) { margin-left: 18px; }
+.tl { border-top-left-radius: 32px; }
+.tr { border-top-right-radius: 32px; }
+.bl { border-bottom-left-radius: 32px; }
+.br { border-bottom-right-radius: 32px; }
+.active { background: var(--secondary-container); color: var(--on-secondary-container); }
+.urgent { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+.disabled { opacity: 0.5; }
+.marked { background: var(--accent-container); color: var(--on-accent-container); }
+.selected { border-radius: 36px; background: var(--accent); color: var(--on-accent); }
+.row blob, .tile blob { color: var(--secondary-container); transition: color 150ms; }
+.active blob { color: var(--secondary); }
+.active .sign { color: var(--on-secondary); }
+.urgent blob { color: var(--tertiary); }
+.urgent .sign { color: var(--on-tertiary); }
+.selected blob { color: var(--on-accent); }
+.sign { font-size: 26px; color: var(--on-secondary-container); transition: color 150ms; }
+.selected .sign { color: var(--accent); }
+.title { font-size: 20px; }
+.title.long { font-size: 18px; font-weight: 500; }
+.subtitle { font-size: 16px; font-weight: 400; opacity: 0.75; }
+.hint { font-size: 16px; font-weight: 500; opacity: 0.75; }
+.picture { border-radius: 16px; margin: 0 0 6px; }
+
+.tile { padding: 18px 8px 0; }
+.tile .sign { font-size: 34px; }
+.tile .mark { margin-bottom: 6px; }
+.tile.selected { border-radius: 48px; }
+
+/* One corner is tighter, like that of its panel */
+.panel.grid { padding: 18px 20px; border-radius: 44px 44px 44px 12px; }
+.grid stage { border-radius: 0; }
+.cell { border-radius: 16px; transition: border-radius var(--corners), background-color 100ms; }
+.cell .sign { font-size: 48px; }
+.cell.selected { border-radius: 38px 38px 38px 8px; }

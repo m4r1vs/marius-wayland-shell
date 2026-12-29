@@ -1,0 +1,7 @@
+/target
+/result*
+/sandbox/.tools
+/sandbox/run
+__pycache__
+/shots
+.direnv
