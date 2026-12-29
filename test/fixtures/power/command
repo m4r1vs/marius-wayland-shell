@@ -1,0 +1,5 @@
+#!/bin/sh
+# In the place of every command of the power menu: command FILE [ARG]… adds a line `[ARG][ARG]…` to FILE, and that is all
+file=$1; shift
+line=$(printf '[%s]' "$@")
+printf '%s\n' "$line" >>"$file"
