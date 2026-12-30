@@ -275,11 +275,11 @@ impl Picker {
         let pointer = gtk4::EventControllerMotion::new();
         // Only a pointer that really moves selects, not one that rests where the window opens
         pointer.connect_motion(glib::clone!(#[weak] this, move |_, x, y| {
-            if this.model.borrow_mut().pointer.replace((x, y)).is_some_and(|last| last != (x, y)) && let Some(at) = this.at(x, y) { this.select(at) }
+            if this.model.borrow_mut().pointer.replace((x, y)).is_some_and(|last| last != (x, y)) && let Some(at) = this.at(x, y) { this.select(at, None) }
         }));
         this.content.add_controller(pointer);
         let click = gtk4::GestureClick::new();
-        click.connect_released(glib::clone!(#[weak] this, move |_, _, x, y| if let Some(at) = this.at(x, y) { this.select(at); this.act(0) }));
+        click.connect_released(glib::clone!(#[weak] this, move |_, _, x, y| if let Some(at) = this.at(x, y) { this.select(at, None); this.act(0) }));
         this.content.add_controller(click);
         let wheel = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
         wheel.connect_scroll(glib::clone!(#[weak] this, #[upgrade_or] glib::Propagation::Proceed, move |wheel, _, dy| {
@@ -674,7 +674,7 @@ impl Picker {
             // Single steps go around, larger ones stop at the end
             if by.abs() == 1 || by.abs() == m.columns() as i64 && !(0..n).contains(&(at + by)) { (at + by).rem_euclid(n) } else { (at + by).clamp(0, n - 1) }
         };
-        self.select(to as usize);
+        self.select(to as usize, Some(by > 0));
     }
 
     /// One line up or down where not all of them are full, because of sections
@@ -688,7 +688,7 @@ impl Picker {
             let off = |p: &usize| (m.places[*p].x - from.x).abs() as i64;
             (0..m.places.len()).filter(|&p| m.places[p].y == y).min_by_key(off).unwrap_or(at)
         };
-        self.select(to);
+        self.select(to, Some(down));
     }
 
     /// Moves by as much as is visible, in the same column. Rows can have different heights
@@ -703,10 +703,11 @@ impl Picker {
             if down { m.places.iter().position(|r| r.x == from.x && r.y >= from.y + page).unwrap_or(m.places.len() - 1) }
             else { m.places.iter().rposition(|r| r.x == from.x && r.y <= from.y - page).unwrap_or(0) }
         };
-        self.select(to);
+        self.select(to, Some(down));
     }
 
-    fn select(self: &Rc<Self>, to: usize) {
+    /// `down`: the way that a key goes, which at the ends is not where the row is
+    fn select(self: &Rc<Self>, to: usize, down: Option<bool>) {
         {
             let mut m = self.model.borrow_mut();
             let Some(&i) = m.shown.get(to) else { return };
@@ -719,7 +720,7 @@ impl Picker {
             m.still = false;
             for cell in m.cells.values() { cell.root.remove_css_class("still") }
             m.follow();
-            m.turn += if Some(to) > before { 0.12 } else { -0.12 };
+            m.turn += spin(before.unwrap_or(0), to, down, m.columns());
         }
         self.head();
         self.moving();
@@ -1301,9 +1302,33 @@ impl Model {
     }
 }
 
+/// How far the cookie of the field turns with the selection: a little for the next row, also the one below in a grid, and
+/// the further the more rows are skipped, but never so far that nobody can see which way
+fn spin(from: usize, to: usize, down: Option<bool>, columns: usize) -> f64 {
+    const MOST: f64 = 3.5;
+    let (down, skipped) = (down.unwrap_or(to > from), to.abs_diff(from));
+    let next = skipped <= columns && down == (to > from);
+    let turn = if next || skipped < 2 { 0.12 } else { MOST * (0.3 * skipped as f64 / MOST).tanh() };
+    if down { turn } else { -turn }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cookie_turns_the_way_of_the_key() {
+        assert_eq!((spin(3, 4, Some(true), 1), spin(4, 3, Some(false), 1), spin(4, 3, None, 1)), (0.12, -0.12, -0.12));
+        // The row below in a grid is the next one
+        assert_eq!((spin(3, 13, Some(true), 10), spin(13, 3, Some(false), 10)), (0.12, -0.12));
+        // Around the ends, with one row, few and many
+        assert_eq!(spin(0, 0, Some(false), 1), -0.12);
+        let around = [2, 5, 9, 40, 2000].map(|last| spin(0, last, Some(false), 1));
+        assert!(around[0] < -0.5 && around.windows(2).all(|w| w[1] <= w[0]) && around[4] >= -3.5, "{around:?}");
+        assert_eq!(spin(9, 0, Some(true), 1), -around[2]);
+        // Also if there are not more than a line of a grid
+        assert!(spin(0, 2, Some(false), 3) < -0.5);
+    }
 
     /// A page that the back end searches, with these rows. It is drawn by nobody
     fn page(ids: &[&str]) -> Model {

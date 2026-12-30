@@ -78,8 +78,8 @@ impl Blob {
         let imp = self.imp();
         imp.lobes.set(shape.lobes);
         let mut springs = imp.springs.get();
-        for (spring, to) in springs.iter_mut().zip([shape.size, shape.depth, shape.turn]) {
-            if animate && animated() { spring.target = to } else { spring.jump(to) }
+        for (i, (spring, to)) in springs.iter_mut().zip([shape.size, shape.depth, shape.turn]).enumerate() {
+            if !animate || !animated() { spring.jump(to) } else if i == 2 { spring.turn(to) } else { spring.target = to }
         }
         imp.springs.set(springs);
         self.queue_draw();

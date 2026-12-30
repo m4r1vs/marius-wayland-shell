@@ -20,6 +20,9 @@ const NONE: Scheme = Scheme { corners: "0ms", animated: false, ..STANDARD };
 /// For fades and scrolling, which never overshoot
 pub const EFFECTS: Kind = (1600.0, 1.0);
 pub const SCROLL: Kind = (800.0, 1.0);
+/// For a shape that turns far. Any faster, and with 60 frames a second its lobes seem to go the other way
+const SPIN: Kind = (90.0, 1.0);
+const FAR: f64 = 0.5;
 
 /// `WAYLAND_SHELL_MOTION`: `standard`, `expressive` with more bounce, or `none`
 pub fn motion() -> &'static Scheme {
@@ -39,6 +42,12 @@ pub struct Spring {
 impl Spring {
     pub fn new(value: f64, kind: Kind) -> Self {
         Self { value, target: value, speed: 0.0, kind }
+    }
+    /// An angle. A long way takes longer
+    pub fn turn(&mut self, to: f64) {
+        if to == self.target { return }
+        self.kind = if (to - self.value).abs() > FAR { SPIN } else { motion().default };
+        self.target = to;
     }
     pub fn jump(&mut self, to: f64) {
         *self = Self::new(to, self.kind);
