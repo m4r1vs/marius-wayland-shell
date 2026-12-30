@@ -1,7 +1,7 @@
 //! The widgets of one row. They are used again for other rows.
-use crate::{blob::{Blob, Shape}, photo::Photo, spring::*, stage::Rect};
+use crate::{blob::{Blob, Shape}, meter::{Meter, MeterKind, Ring, Signal}, photo::Photo, spring::*, stage::Rect};
 use gtk4::{Widget, gdk, gdk_pixbuf, gio, glib, graphene, prelude::*};
-use protocol::{Icon, Row, State};
+use protocol::{Form, Icon, Row, Slider, State};
 use std::{cell::{OnceCell, RefCell}, collections::HashMap, path::PathBuf, sync::LazyLock};
 
 pub fn glyph(name: &str) -> &'static str {
@@ -29,6 +29,10 @@ pub struct Look {
     /// The hint is below the title, as there are several columns
     pub below: bool,
     pub marked: bool,
+    /// The cell had this row before, so a level goes from the last one to the next
+    pub moves: bool,
+    /// Its slider follows the pointer without a delay
+    pub held: bool,
     /// Of the picture of a tile
     pub picture: (i32, i32),
 }
@@ -51,6 +55,7 @@ struct More {
     blob: Blob,
     icon: gtk4::Image,
     mark: gtk4::Overlay,
+    texts: gtk4::Box,
     title: gtk4::Label,
     subtitle: gtk4::Label,
     hint: gtk4::Label,
@@ -64,8 +69,18 @@ struct More {
     /// Only made for the first row that needs one
     pin: OnceCell<gtk4::Label>,
     spinner: OnceCell<Blob>,
+    /// Around the icon, in its place, and at the end of the row
+    ring: OnceCell<Ring>,
+    signal: OnceCell<Signal>,
+    end: OnceCell<Signal>,
+    ringed: std::cell::Cell<bool>,
+    slider: OnceCell<Meter>,
+    line: OnceCell<Meter>,
 }
 
+/// Beside the track of a slider: its name, and room for `100%`
+const NAME: i32 = 176;
+const VALUE: i32 = 58;
 const SPINNER: Shape = Shape { lobes: 5, size: 16.0, depth: 0.14, turn: 0.0 };
 
 /// Puts something after a label, wherever that is
@@ -97,7 +112,7 @@ impl Cell {
             root.append(&sign);
             return Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, busy: false, sign, more: None };
         }
-        let blob = Blob::new(Self::shape(kind, false));
+        let blob = Blob::new(Self::shape(kind, false, false));
         let icon = gtk4::Image::builder().pixel_size(match kind { Kind::Card => 24, Kind::Button => 64, Kind::Answer => 48, _ => 32 }).build();
         let mark = gtk4::Overlay::builder().css_classes(["mark"]).valign(gtk4::Align::Center).halign(gtk4::Align::Center).build();
         // Behind all of a button, and only behind the icon of the others
@@ -152,20 +167,77 @@ impl Cell {
             title.set_justify(gtk4::Justification::Center);
             root.set_valign(gtk4::Align::Fill);
         }
-        Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, busy: false, more: Some(More { blob, icon, mark, title, subtitle, hint, frame, leaf, picture, value, pin: OnceCell::new(), spinner: OnceCell::new() }) }
+        Self {
+            root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, busy: false,
+            more: Some(More {
+                blob, icon, mark, texts, title, subtitle, hint, frame, leaf, picture, value,
+                pin: OnceCell::new(), spinner: OnceCell::new(), ring: OnceCell::new(), signal: OnceCell::new(),
+                end: OnceCell::new(), ringed: Default::default(), slider: OnceCell::new(), line: OnceCell::new(),
+            }),
+        }
     }
 
-    fn shape(kind: Kind, on: bool) -> Shape {
+    fn shape(kind: Kind, on: bool, ringed: bool) -> Shape {
         // As large as the button. One that is not selected is a square of the style sheet
         if kind == Kind::Button { return Shape { lobes: 12, size: if on { BUTTON } else { BUTTON * 0.8 }, depth: if on { 0.0415 } else { 0.0 }, turn: 0.0 } }
         let size = if kind == Kind::Tile { 72.0 } else { 52.0 };
+        // A ring of 4 px and as much space, in the room that the shape has
+        if ringed { return Shape { lobes: 7, size: size - 8.0, depth: if on { 0.06 } else { 0.0 }, turn: if on { 0.0 } else { -0.2 } } }
         if on { Shape { lobes: 7, size: size + 4.0, depth: 0.07, turn: 0.0 } } else { Shape { lobes: 7, size, depth: 0.0, turn: -0.2 } }
+    }
+
+    /// Where its value can be moved, if it has one
+    pub fn slider(&self) -> Option<&Meter> { self.more.as_ref()?.slider.get().filter(|slider| slider.get_visible()) }
+
+    /// The value on its own, which moves more often than anything else changes
+    fn slide(&self, more: &More, row: &Row, held: bool) {
+        let fresh = more.slider.get().is_none_or(|slider| !slider.get_visible());
+        let Some(value) = &row.slider else {
+            if fresh { return }
+            if let Some(slider) = more.slider.get() { slider.set_visible(false) }
+            self.root.remove_css_class("slides");
+            if self.kind == Kind::Card { return }
+            more.texts.set_hexpand(true);
+            more.texts.set_size_request(-1, -1);
+            more.title.set_max_width_chars(-1);
+            more.hint.set_size_request(-1, -1);
+            more.hint.set_xalign(0.5);
+            return;
+        };
+        let slider = more.slider.get_or_init(|| {
+            let slider = Meter::new(if self.kind == Kind::Card { MeterKind::Fill } else { MeterKind::Slider });
+            if self.kind == Kind::Card {
+                slider.set_hexpand(true);
+                slider.set_vexpand(true);
+                slider.set_valign(gtk4::Align::End);
+                slider.set_margin_top(6);
+                slider.set_margin_bottom(12);
+                self.root.append(&slider);
+            } else {
+                slider.set_hexpand(true);
+                slider.set_valign(gtk4::Align::Center);
+                slider.set_cursor_from_name(Some("ew-resize"));
+                self.root.insert_child_after(&slider, Some(&more.texts));
+            }
+            slider
+        });
+        slider.set(value.part(), !fresh && !held);
+        if !fresh { return }
+        slider.set_visible(true);
+        self.root.add_css_class("slides");
+        if self.kind == Kind::Card { return }
+        // The same for all rows, so the tracks begin and end below each other
+        more.texts.set_hexpand(false);
+        more.texts.set_size_request(NAME, -1);
+        more.title.set_max_width_chars(1);
+        more.hint.set_size_request(VALUE, -1);
+        more.hint.set_xalign(1.0);
     }
 
     pub fn select(&self, on: bool, animate: bool) {
         if on { self.root.add_css_class("selected") } else { self.root.remove_css_class("selected") }
         if let Some(more) = &self.more {
-            more.blob.set_shape(Self::shape(self.kind, on), animate);
+            more.blob.set_shape(Self::shape(self.kind, on, more.ringed.get()), animate);
             if let Some(leaf) = &more.leaf { leaf.select(on, animate) }
         }
     }
@@ -183,7 +255,7 @@ impl Cell {
     }
 
     pub fn bind(&mut self, row: &Row, look: Look, images: &Images) {
-        let Look { lines, below, marked, .. } = look;
+        let Look { lines, below, marked, moves, held, .. } = look;
         let has = |state: State| row.state.contains(&state);
         self.busy = has(State::Busy);
         let text = |label: &gtk4::Label, text: Option<&str>| { label.set_visible(text.is_some_and(|t| !t.is_empty())); label.set_text(text.unwrap_or_default()) };
@@ -192,7 +264,8 @@ impl Cell {
         }
         let none = Icon::default();
         let icon = row.icon.as_ref().unwrap_or(&none);
-        text(&self.sign, icon.name.as_deref().map(glyph).or(icon.text.as_deref()));
+        let level = icon.level.as_ref();
+        text(&self.sign, icon.name.as_deref().map(glyph).or(icon.text.as_deref()).filter(|_| level.is_none_or(|l| l.form == Form::Ring) || self.more.is_none()));
         let Some(more) = &self.more else { return };
         let image = row.image.as_ref().filter(|_| matches!(self.kind, Kind::Row | Kind::Picture));
         // No more text than fits beside the picture
@@ -205,15 +278,24 @@ impl Cell {
         if several { more.title.add_css_class("long") } else { more.title.remove_css_class("long") }
         text(&more.title, Some(&row.title));
         let below = below && self.kind == Kind::Row;
+        let slider = row.slider.as_ref().filter(|_| matches!(self.kind, Kind::Row | Kind::Card)).map(Slider::text);
+        self.slide(more, row, held);
         let (subtitle, hint) = match self.kind {
             Kind::Picture => (None, None),
             Kind::Card => (row.subtitle.as_deref(), None),
+            Kind::Row if slider.is_some() => (row.subtitle.as_deref(), slider.as_deref()),
             // A list has no large values
             _ => (row.subtitle.as_deref(), row.hint.as_deref().or(row.value.as_deref())),
         };
         text(&more.subtitle, if below { hint.or(subtitle) } else { subtitle });
         text(&more.hint, hint.filter(|_| !below));
-        if let Some(value) = &more.value { text(value, row.value.as_deref()) }
+        if let Some(value) = &more.value { text(value, slider.as_deref().or(row.value.as_deref())) }
+        if let Some(part) = row.progress.filter(|_| self.kind == Kind::Row) {
+            let fresh = more.line.get().is_none_or(|line| !line.get_visible());
+            let line = more.line.get_or_init(|| { let line = Meter::new(MeterKind::Line); more.texts.append(&line); line });
+            line.set_visible(true);
+            line.set(part, !fresh);
+        } else if let Some(line) = more.line.get() { line.set_visible(false) }
         if has(State::Pinned) { more.pin.get_or_init(|| { let pin = gtk4::Label::builder().label(glyph("pin")).css_classes(["pin"]).build(); beside(&more.title, &pin); pin }); }
         if let Some(pin) = more.pin.get() { pin.set_visible(has(State::Pinned)) }
         if self.busy {
@@ -236,7 +318,21 @@ impl Cell {
         more.mark.set_visible(row.icon.is_some() && match self.kind { Kind::Picture => image.is_none() && !self.busy, Kind::Card => !self.busy, _ => true });
         let side = if self.kind == Kind::Tile { 84 } else { 60 };
         if !matches!(self.kind, Kind::Button | Kind::Answer) { more.blob.set_size_request(side, side) }
-        more.blob.set_fill(icon.color.as_deref().filter(|c| c.starts_with('#')).and_then(|c| gdk::RGBA::parse(c).ok()));
+        let ringed = level.is_some_and(|l| l.form == Form::Ring) && matches!(self.kind, Kind::Row | Kind::Tile);
+        if ringed { more.ring.get_or_init(|| Ring::new(&more.mark)); }
+        if let Some(ring) = more.ring.get() { ring.show(level.filter(|_| ringed), moves) }
+        if more.ringed.replace(ringed) != ringed { more.blob.set_shape(Self::shape(self.kind, self.root.has_css_class("selected"), ringed), moves) }
+        if ringed { more.mark.add_css_class("ringed") } else { more.mark.remove_css_class("ringed") }
+        if level.is_some_and(|l| l.form == Form::Signal) { more.signal.get_or_init(|| { let signal = Signal::new(32); more.mark.add_overlay(&signal.root); signal }); }
+        if let Some(signal) = more.signal.get() { signal.show(level, moves) }
+        if row.level.is_some() && self.kind == Kind::Row { more.end.get_or_init(|| { let signal = Signal::new(24); signal.root.set_margin_start(12); self.root.append(&signal.root); signal }); }
+        if let Some(end) = more.end.get() { end.show(row.level.as_ref(), moves) }
+        let color = |c: &String| Some(c).filter(|c| c.starts_with('#')).and_then(|c| gdk::RGBA::parse(c).ok());
+        more.blob.set_fill(icon.color.as_ref().or(icon.colors.first()).and_then(color));
+        let colors: Vec<_> = icon.colors.iter().filter_map(color).collect();
+        let light = colors.iter().map(|c| 0.21 * c.red() + 0.72 * c.green() + 0.07 * c.blue()).sum::<f32>() / colors.len().max(1) as f32;
+        for (class, on) in [("bright", !colors.is_empty() && light > 0.5), ("deep", !colors.is_empty() && light <= 0.5)] { if on { self.root.add_css_class(class) } else { self.root.remove_css_class(class) } }
+        more.blob.set_colors(colors);
         more.icon.set_visible(icon.app.is_some() || icon.path.is_some());
         if let Some(app) = &icon.app { match gio::Icon::for_string(app) { Ok(i) => more.icon.set_from_gicon(&i), Err(_) => more.icon.set_icon_name(Some("application-x-executable")) } }
         if let Some(path) = &icon.path { more.icon.set_from_file(Some(path)) }

@@ -30,7 +30,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `lock` | there is no message to unlock, on purpose |
 
 ```json
-{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons"]}}
+{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons", "level", "parts", "scan", "slider", "progress", "colors"]}}
 {"closed": {"reason": "picked"}}
 {"states": {"locked": false, "dnd": true, "menu": "bluetooth"}}
 {"ok": {}}
@@ -94,7 +94,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `multi` | Tab marks rows. Everywhere it goes to the next one, and Shift+Tab to the one before |
 | `empty` | shown if the page has no rows at all. Nothing is shown if there are some and none of them matches |
 | `select` | the row to select. If it is not there yet, as soon as it comes, unless the user has moved meanwhile |
-| `busy`, `actions` | progress, actions for all rows without their own |
+| `busy`, `scan`, `actions` | progress, scanning waves around the search icon, actions for all rows without their own |
 | `status` | something worth knowing on the right of the search field, such as `2 connected`. Nothing if it is not set |
 | `body` | a block to read above the rows, see below |
 | `title`, `text`, `placeholder`, `icon` | content. `icon` is in the field, a `path` in its full height |
@@ -124,12 +124,23 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"view":{"id":"main","input":"query","placeholder":"Ask a Question…","hint":"Wolfram|Alpha first, then Computer · start with . to ask Computer directly"}}
 ```
 
-**A `body`** has a `caption` above, the `text`, a `detail` below, and an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`). The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. A text that is too long scrolls, and of more than 1000 lines or 20 000 characters only the first are drawn. It cannot be selected, and as everything it is plain text:
+**A `body`** has a `caption` above, the `text`, a `detail` below, an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`), optional `parts` (several items side by side, each with an `icon`, `title`, `text`, `state` and `link` to the previous one: `none`, `open`, `busy`, `done`, `failed`), and an optional `progress` line (`0..=1`, or negative while indeterminate). The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. A text that is too long scrolls, and of more than 1000 lines or 20 000 characters only the first are drawn. It cannot be selected, and as everything it is plain text:
 
 ```json
 {"view":{"id":"q3","parent":"main","input":"query","body":{"caption":"distance to the moon","text":"384 400 km","detail":"Wolfram|Alpha"}}}
 {"view":{"id":"s:42","parent":"main","search":"title","body":{"icon":{"name":"schedule"},"state":"active","text":"Morning brief","caption":"Schedule","detail":"Every weekday at 07:30 · next in 9 h"}}}
 {"view":{"id":"doctor","parent":"main","layout":"text","input":"none","body":{"caption":"Radio doctor","text":"awdl0: up\nchannel 6","mono":true}}}
+{"view":{"id":"net","parent":"main","scan":true,"body":{"parts":[{"icon":{"name":"laptop"},"title":"This PC","state":"active"},{"icon":{"name":"wifi-4","level":{"value":0.8,"form":"signal"}},"title":"Home","text":"Strong","state":"active","link":"done"},{"icon":{"name":"web"},"title":"Internet","state":"active","link":"busy"}]}}}
+{"view":{"id":"send","parent":"main","body":{"caption":"Sending","text":"report.pdf","progress":0.45}}}
+```
+
+**Levels, sliders, progress and multi-color icons.** An `icon` may carry a `level` (`value` in `0..=1`, `form` `ring` around the icon or `signal` in its place, `low` for error color) or `colors` (a palette gradient on the icon shape). A row may also carry `level` at its end, `progress` below its title, or a `slider` (`value`, `min`, `max`, `step`, `unit`, `least`, `label`) moved with arrows (or Shift+arrows on multi-column cards) and pointer dragging, emitting `slide` events:
+
+```json
+{"row":{"id":"buds","title":"Headphones","icon":{"name":"headphones","level":{"value":0.18,"low":true}},"level":{"value":0.7,"form":"signal"}}}
+{"row":{"id":"desk","title":"Desk Lamp","icon":{"name":"light-on","colors":["#ffd27d","#ff8a4c"]},"slider":{"value":60.0,"unit":"%","least":"Off","label":"Brightness"}}}
+{"row":{"id":"file:1","title":"notes.pdf","progress":0.6}}
+{"slide":{"view":"room","id":"desk","value":75.0,"done":true}}
 ```
 
 **Text that is no row.** Without `when`, `other` runs if nothing matches. With `always` the text is a row of its own after those that match, with `label` as its hint, and Ctrl+Enter picks it whatever is selected. With `number` that row comes first if the text is a number such as `10`, `-3`, `2.5` or `45 %`; other text is as without `when`. The `pick` has an empty `id`, the action's `id` and the text in `query`:

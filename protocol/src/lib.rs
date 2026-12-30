@@ -5,7 +5,11 @@ use std::{collections::BTreeMap, env, io::{self, BufRead, Write}, os::unix::net:
 
 pub const VERSION: u32 = 1;
 /// What this version of the shell can show, for `opened`
-pub const FEATURES: [&str; 19] = ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons"];
+pub const FEATURES: [&str; 25] = [
+    "list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body",
+    "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons",
+    "level", "parts", "scan", "slider", "progress", "colors",
+];
 /// A longer line ends the connection
 pub const MAX_LINE: usize = 1 << 20;
 
@@ -45,6 +49,10 @@ word! {
     /// When the typed text can be picked: if no row matches, always, or first of all if it is a number
     When { Nomatch, Always, Number }
     Size { Auto, Small, Large }
+    /// A ring around the icon, or the waves of a radio in its place
+    Form { Ring, Signal }
+    /// What is between two parts of a body: nothing, no connection, one that is made, one that is there, one that did not work
+    Link { None, Open, Busy, Done, Failed }
     Reason { Error, Picked, Cancelled, Replaced, Locked, Unsupported }
 }
 
@@ -53,11 +61,30 @@ message! {
     /// For text that is no row
     Other { id: String, label: String, when: When, icon: Option<Icon>, confirm: Option<String>, danger: bool }
     /// A block to read, above the rows
-    Body { caption: Option<String>, text: Option<String>, detail: Option<String>, icon: Option<Icon>, state: State, size: Size, mono: bool }
-    Icon { name: Option<String>, app: Option<String>, path: Option<PathBuf>, text: Option<String>, color: Option<String> }
+    Body {
+        caption: Option<String>, text: Option<String>, detail: Option<String>, icon: Option<Icon>, state: State, size: Size, mono: bool,
+        parts: Vec<Part>,
+        /// From 0 to 1, or less than 0 if nobody knows how much there is
+        progress: Option<f64>,
+    }
+    /// One of a few things next to each other, with how it is connected to the one before
+    Part { icon: Option<Icon>, title: Option<String>, text: Option<String>, state: State, link: Link }
+    Icon {
+        name: Option<String>, app: Option<String>, path: Option<PathBuf>, text: Option<String>, color: Option<String>,
+        /// Of what it stands for, such as a scene of lights
+        colors: Vec<String>,
+        level: Option<Level>,
+    }
+    /// How much there is of something, from 0 to 1, such as the charge of a battery. `low` if somebody should do something about it
+    Level { value: f64, form: Form, low: bool }
+    /// A value that the user can move. `max` and `step` are 100 and 5 if they are not set, and `least` is what the shell
+    /// says instead of the smallest value
+    Slider { value: f64, min: f64, max: f64, step: f64, unit: Option<String>, least: Option<String>, /** What it is, beside its keys */ label: Option<String> }
     View {
         id: String, parent: Option<String>, layout: Layout, columns: u8, lines: u8, width: Width, accent: Accent,
         input: Input, search: Search, sort: Sort, multi: bool, select: Option<String>, busy: bool,
+        /// It listens for what is around, so there may be more rows soon
+        scan: bool,
         /// Replaces what is typed, `""` too. Without it the text stays
         query: Option<String>,
         title: Option<String>, text: Option<String>, body: Option<Body>, placeholder: Option<String>, hint: Option<String>, other: Option<Other>, status: Option<String>, empty: Option<String>,
@@ -66,11 +93,17 @@ message! {
     Row {
         id: String, title: String, subtitle: Option<String>, hint: Option<String>, value: Option<String>, keywords: Option<String>,
         icon: Option<Icon>, image: Option<PathBuf>, state: Vec<State>, section: Option<String>, actions: Vec<Action>, weight: f64,
+        /// At the end of the row
+        level: Option<Level>,
+        slider: Option<Slider>,
+        /// From 0 to 1, or less than 0 if nobody knows how much there is
+        progress: Option<f64>,
     }
     /// Only what changes. An empty string or list removes something
     Update {
         id: String, title: Option<String>, subtitle: Option<String>, hint: Option<String>, value: Option<String>,
         icon: Option<Icon>, image: Option<PathBuf>, state: Option<Vec<State>>, actions: Option<Vec<Action>>,
+        level: Option<Level>, slider: Option<Slider>, progress: Option<f64>,
     }
     Menu { v: u32, name: String, args: Vec<String>, env: BTreeMap<String, String>, cwd: Option<PathBuf>, pid: Option<u32> }
     Open { v: u32, view: Option<View> }
@@ -81,6 +114,8 @@ message! {
     Empty {}
     Pick { view: String, id: String, ids: Vec<String>, action: String, query: String }
     Text { view: String, text: String }
+    /// The user moves a slider. `done` is the value where it stays for now
+    Slide { view: String, id: String, value: f64, done: bool }
     Back { view: String }
     Refresh { item: String }
     Dnd { by: String, on: bool }
@@ -102,10 +137,40 @@ pub enum ToShell { View(Box<View>), Row(Row), Rows(Vec<Row>), Set(Vec<Row>), Upd
 /// To a back end or a client
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum FromShell { Opened(Opened), Closed(Closed), Pick(Pick), Query(Text), Submit(Text), Back(Back), Ok(Empty), States(States), Stats(Failure), Error(Failure) }
+pub enum FromShell { Opened(Opened), Closed(Closed), Pick(Pick), Query(Text), Slide(Slide), Submit(Text), Back(Back), Ok(Empty), States(States), Stats(Failure), Error(Failure) }
 
 impl Icon {
     pub fn name(name: &str) -> Option<Self> { Some(Self { name: Some(name.into()), ..Default::default() }) }
+}
+impl Level {
+    /// Of a battery, in percent
+    pub fn battery(percent: u8) -> Self { Self { value: f64::from(percent.min(100)) / 100.0, form: Form::Ring, low: percent <= 20 } }
+    /// Of a radio, from 0 to 1
+    pub fn signal(value: f64) -> Self { Self { value, form: Form::Signal, low: false } }
+}
+impl Slider {
+    /// In percent, from 0 to 100
+    pub fn percent(value: f64) -> Self { Self { value, unit: Some("%".into()), ..Default::default() } }
+    pub fn max(&self) -> f64 { if self.max > self.min { self.max } else { self.min + 100.0 } }
+    pub fn step(&self) -> f64 { if self.step > 0.0 { self.step } else { (self.max() - self.min) / 20.0 } }
+    /// From 0 to 1
+    pub fn part(&self) -> f64 { ((self.value - self.min) / (self.max() - self.min)).clamp(0.0, 1.0) }
+    /// The value at a place from 0 to 1, without parts that nobody can see
+    pub fn whole(&self, part: f64) -> f64 {
+        let (all, value) = (self.max() - self.min, self.min + part * (self.max() - self.min));
+        let fine = if all >= 50.0 { 1.0 } else { all / 100.0 };
+        ((value / fine).round() * fine).clamp(self.min, self.max())
+    }
+    /// The next value of the grid that its steps make, in this direction
+    pub fn next(&self, up: bool) -> f64 {
+        let (step, at) = (self.step(), (self.value - self.min) / self.step());
+        let to = if up { (at + 0.01).floor() + 1.0 } else { (at - 0.01).ceil() - 1.0 };
+        (self.min + to * step).clamp(self.min, self.max())
+    }
+    pub fn text(&self) -> String {
+        if let Some(least) = self.least.as_ref().filter(|_| self.value <= self.min) { return least.clone() }
+        format!("{}{}", (self.value * 10.0).round() / 10.0, self.unit.as_deref().unwrap_or_default())
+    }
 }
 impl Action {
     pub fn new(id: &str, label: &str) -> Self { Self { id: id.into(), label: label.into(), ..Default::default() } }
@@ -125,6 +190,9 @@ impl Row {
         if new.image.is_some() { self.image = new.image }
         if let Some(state) = new.state { self.state = state }
         if let Some(actions) = new.actions { self.actions = actions }
+        if new.level.is_some() { self.level = new.level }
+        if new.slider.is_some() { self.slider = new.slider }
+        if new.progress.is_some() { self.progress = new.progress }
     }
 }
 
@@ -170,4 +238,20 @@ pub fn send(message: ToShell) -> bool { write(io::stdout().lock(), &message).is_
 pub fn events() -> impl Iterator<Item = FromShell> {
     let mut input = io::stdin().lock();
     std::iter::from_fn(move || read(&mut input).ok().flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_steps_and_formatting() {
+        let s = Slider { least: Some("Off".into()), ..Slider::percent(62.0) };
+        assert_eq!((s.next(true), s.next(false)), (65.0, 60.0));
+        assert_eq!(s.text(), "62%");
+        assert_eq!(Slider { value: 0.0, ..s.clone() }.text(), "Off");
+        assert_eq!(s.whole(0.5), 50.0);
+        assert!(Level::battery(20).low);
+        assert!(!Level::battery(21).low);
+    }
 }

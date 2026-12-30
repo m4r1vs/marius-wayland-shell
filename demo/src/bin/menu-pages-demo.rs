@@ -103,6 +103,15 @@ const PAGES: &[(&str, &str)] = &[
     ("order", r#"
 {"view": {"id": "main", "sort": "none", "placeholder": "Room…", "icon": {"name": "lights"}}}
 {"rows": [{"id": "off", "title": "The Small Lamps"}, {"id": "hall", "title": "Hall"}]}"#),
+    ("sliders", r##"
+{"view": {"id": "main", "search": "title", "placeholder": "Living Room…", "icon": {"name": "lights"}}}
+{"rows": [{"id": "desk", "title": "Desk Lamp", "icon": {"name": "light-on", "colors": ["#ffd27d", "#ff8a4c"]}, "state": ["active"], "slider": {"value": 60, "unit": "%", "least": "Off", "label": "Brightness"}}, {"id": "shelf", "title": "Shelf", "icon": {"name": "light-on"}, "state": ["active"], "slider": {"value": 30, "unit": "%", "least": "Off", "label": "Brightness"}}, {"id": "autumn", "title": "Autumn", "icon": {"name": "scene", "colors": ["#d9774b", "#f4c95d", "#8d5b4c"]}}]}"##),
+    ("room-cards", r#"
+{"view": {"id": "main", "layout": "tiles", "columns": 3, "search": "title", "placeholder": "Select a Room…", "icon": {"name": "lights"}}}
+{"rows": [{"id": "r1", "title": "Living Room", "subtitle": "Relax", "icon": {"name": "light-on"}, "state": ["active"], "slider": {"value": 45, "unit": "%", "least": "Off", "label": "Brightness"}}, {"id": "r2", "title": "Kitchen", "subtitle": "Bright", "icon": {"name": "light-on"}, "state": ["active"], "slider": {"value": 100, "unit": "%", "least": "Off", "label": "Brightness"}}, {"id": "r3", "title": "Bedroom", "icon": {"name": "light-off"}, "slider": {"value": 0, "unit": "%", "least": "Off", "label": "Brightness"}}]}"#),
+    ("meters", r#"
+{"view": {"id": "main", "scan": true, "placeholder": "Devices…", "icon": {"name": "bluetooth"}, "body": {"progress": 0.45, "parts": [{"icon": {"name": "laptop"}, "title": "This PC", "state": "active"}, {"icon": {"name": "headphones", "level": {"value": 0.18, "form": "ring", "low": true}}, "title": "Headphones", "text": "18 %", "state": "active", "link": "done"}, {"icon": {"name": "web"}, "title": "Internet", "text": "Checking…", "link": "busy"}]}}}
+{"rows": [{"id": "hp", "title": "Headphones", "hint": "Connected · 18 %", "icon": {"name": "headphones", "level": {"value": 0.18, "form": "ring", "low": true}}, "state": ["active"]}, {"id": "net", "title": "Home Wi-Fi", "hint": "Strong", "icon": {"name": "wifi-4", "level": {"value": 0.85, "form": "signal"}}, "level": {"value": 0.85, "form": "signal"}}, {"id": "dl", "title": "report.pdf", "hint": "60 %", "icon": {"name": "document"}, "progress": 0.6}]}"#),
     ("icons", ""),
 ];
 

@@ -2,7 +2,7 @@
 //! `color`, so the style sheet decides about colors and fades them.
 use crate::spring::*;
 use gtk4::{glib, gsk, prelude::*, subclass::prelude::*};
-use std::{cell::Cell, f64::consts::TAU};
+use std::{cell::{Cell, RefCell}, f64::consts::TAU};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Shape {
@@ -12,6 +12,10 @@ pub struct Shape {
     pub turn: f64,
 }
 
+/// Waves at once, and how far they go
+const WAVES: usize = 3;
+const REACH: f64 = 150.0;
+
 mod imp {
     use super::*;
     pub struct Blob {
@@ -20,6 +24,10 @@ mod imp {
         pub last: Cell<i64>,
         pub ticking: Cell<bool>,
         pub fill: Cell<Option<gtk4::gdk::RGBA>>,
+        /// Several instead of one
+        pub colors: RefCell<Vec<gtk4::gdk::RGBA>>,
+        /// How far the waves around it are, and how much is seen of them
+        pub waves: Cell<(f64, f64)>,
     }
     impl Default for Blob {
         fn default() -> Self {
@@ -29,6 +37,8 @@ mod imp {
                 last: Cell::new(0),
                 ticking: Cell::new(false),
                 fill: Cell::new(None),
+                colors: RefCell::default(),
+                waves: Cell::new((0.0, 0.0)),
             }
         }
     }
@@ -47,6 +57,15 @@ mod imp {
             let widget = self.obj();
             let [size, depth, turn] = self.springs.get().map(|s| s.value);
             let (cx, cy) = (widget.width() as f64 / 2.0, widget.height() as f64 / 2.0);
+            let (at, seen) = self.waves.get();
+            // They start behind the shape and are gone where the text is long. Only in a field, which cuts them off
+            if seen > 0.01 { for n in 0..WAVES {
+                let way = (at + n as f64 / WAVES as f64).fract();
+                let wave = gsk::PathBuilder::new();
+                wave.add_circle(&gtk4::graphene::Point::new(cx as f32, cy as f32), (size / 2.0 + way * REACH) as f32);
+                let color = widget.color();
+                snapshot.append_stroke(&wave.to_path(), &gsk::Stroke::new(3.0), &color.with_alpha((0.5 * seen * (1.0 - way).powi(2)) as f32));
+            } }
             let (lobes, steps) = (self.lobes.get() as f64, if size > 100.0 { 360 } else { 120 });
             let path = gsk::PathBuilder::new();
             for i in 0..steps {
@@ -56,7 +75,15 @@ mod imp {
                 if i == 0 { path.move_to(x, y) } else { path.line_to(x, y) }
             }
             path.close();
-            snapshot.append_fill(&path.to_path(), gsk::FillRule::Winding, &self.fill.get().unwrap_or(widget.color()));
+            let (path, colors) = (path.to_path(), self.colors.borrow());
+            if colors.len() < 2 { return snapshot.append_fill(&path, gsk::FillRule::Winding, &self.fill.get().unwrap_or(widget.color())) }
+            let (r, last) = (size / 2.0 * 0.6, (colors.len() - 1) as f32);
+            let stops: Vec<_> = colors.iter().enumerate().map(|(i, color)| gsk::ColorStop::new(i as f32 / last, *color)).collect();
+            let point = |by: f64| gtk4::graphene::Point::new((cx + by) as f32, (cy + by) as f32);
+            let bounds = gtk4::graphene::Rect::new((cx - size / 2.0) as f32, (cy - size / 2.0) as f32, size as f32, size as f32);
+            snapshot.push_fill(&path, gsk::FillRule::Winding);
+            snapshot.append_linear_gradient(&bounds, &point(-r), &point(r), &stops);
+            snapshot.pop();
         }
     }
 }
@@ -74,6 +101,15 @@ impl Blob {
     }
     /// Instead of the color of the style sheet
     pub fn set_fill(&self, fill: Option<gtk4::gdk::RGBA>) { self.imp().fill.set(fill); self.queue_draw() }
+    pub fn set_colors(&self, colors: Vec<gtk4::gdk::RGBA>) { self.imp().colors.replace(colors); self.queue_draw() }
+    pub fn set_waves(&self, at: f64, seen: f64) { if self.imp().waves.replace((at, seen)) != (at, seen) { self.queue_draw() } }
+    /// Only turns it, while its size and waves still move
+    pub fn turn(&self, turn: f64) {
+        let mut springs = self.imp().springs.get();
+        springs[2].jump(turn);
+        self.imp().springs.set(springs);
+        self.queue_draw();
+    }
     pub fn set_shape(&self, shape: Shape, animate: bool) {
         let imp = self.imp();
         imp.lobes.set(shape.lobes);

@@ -1,8 +1,8 @@
 //! The block of a page that is there to be read: a result, or what the page is about.
-use crate::{blob::{Blob, Shape}, cell::glyph};
+use crate::{blob::{Blob, Shape}, cell::glyph, meter::{Line, Meter, MeterKind, Ring, Signal}};
 use gtk4::{pango::{EllipsizeMode, WrapMode}, prelude::*};
-use protocol::{Size, State};
-use std::{borrow::Cow, cell::RefCell};
+use protocol::{Form, Level, Link, Part, Size, State};
+use std::{borrow::Cow, cell::{OnceCell, RefCell}};
 
 const TILE: i32 = 56;
 /// Of the style sheet
@@ -24,7 +24,66 @@ pub struct Body {
     texts: [gtk4::Label; 4],
     detail: gtk4::Label,
     scroll: gtk4::ScrolledWindow,
+    /// What is next to each other, below or instead of the text
+    parts: gtk4::Box,
+    things: RefCell<Vec<Thing>>,
+    /// How far a transfer or action is
+    progress: OnceCell<Meter>,
+    texts_box: gtk4::Box,
     shown: RefCell<Option<protocol::Body>>,
+}
+
+/// The widgets of a part, with the line that leads to it
+struct Thing { line: Option<Line>, root: gtk4::Box, mark: gtk4::Overlay, blob: Blob, sign: gtk4::Label, ring: Ring, signal: Signal, title: gtk4::Label, text: gtk4::Label }
+
+/// Of the icon of a part, with room for a ring
+const THING: i32 = 72;
+const THING_WIDTH: i32 = 200;
+
+impl Thing {
+    fn new(parent: &gtk4::Box, first: bool) -> Self {
+        let line = (!first).then(|| {
+            let line = Line::new(glyph("cancel"));
+            line.root.set_size_request(-1, THING);
+            line.root.set_valign(gtk4::Align::Start);
+            parent.append(&line.root);
+            line
+        });
+        let blob = Blob::new(Shape { lobes: 7, size: 56.0, depth: 0.0, turn: 0.0 });
+        blob.set_size_request(THING, THING);
+        let sign = gtk4::Label::builder().css_classes(["sign"]).build();
+        let mark = gtk4::Overlay::builder().child(&blob).css_classes(["mark"]).halign(gtk4::Align::Center).build();
+        mark.add_overlay(&sign);
+        let (ring, signal) = (Ring::new(&mark), Signal::new(34));
+        mark.add_overlay(&signal.root);
+        let label = |class: &str| gtk4::Label::builder().css_classes([class]).max_width_chars(1).ellipsize(EllipsizeMode::End).build();
+        let (title, text) = (label("title"), label("hint"));
+        let root = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).css_classes(["thing"]).width_request(THING_WIDTH).build();
+        for w in [mark.upcast_ref::<gtk4::Widget>(), title.upcast_ref(), text.upcast_ref()] { root.append(w) }
+        parent.append(&root);
+        Self { line, root, mark, blob, sign, ring, signal, title, text }
+    }
+
+    fn show(&self, part: &Part, linked: bool, before: Option<&Part>) {
+        let animate = before.is_some();
+        self.root.set_hexpand(!linked);
+        self.root.set_visible(true);
+        if let Some(line) = &self.line { line.root.set_visible(linked); line.show(part.link, animate) }
+        let icon = part.icon.clone().unwrap_or_default();
+        let level = icon.level.as_ref();
+        self.sign.set_text(icon.name.as_deref().map(glyph).or(icon.text.as_deref()).filter(|_| level.is_none_or(|l| l.form == Form::Ring)).unwrap_or_default());
+        if icon.name.is_some() { self.sign.remove_css_class("letter") } else { self.sign.add_css_class("letter") }
+        let same = before.and_then(|old| old.icon.as_ref()).is_some_and(|old| (&old.name, &old.text) == (&icon.name, &icon.text));
+        if animate && !same { self.ring.show(level.map(|level| Level { value: 0.0, ..level.clone() }).as_ref(), false) }
+        self.ring.show(level, animate);
+        self.signal.show(level, animate && same);
+        let state = match part.state { State::Active => "active", State::Urgent => "urgent", State::Quiet => "quiet", State::Disabled => "off", _ => "plain" };
+        self.root.set_css_classes(&["thing", state]);
+        self.blob.set_shape(Shape { lobes: 7, size: 56.0, depth: if part.state == State::Active { 0.06 } else { 0.0 }, turn: if part.state == State::Active { 0.0 } else { -0.2 } }, animate);
+        self.mark.set_visible(part.icon.is_some());
+        self.title.set_text(part.title.as_deref().unwrap_or_default());
+        self.text.set_text(part.text.as_deref().unwrap_or_default());
+    }
 }
 
 const CLASSES: [&[&str]; 4] = [&["text"], &["text", "middle"], &["text", "large"], &["text", "mono"]];
@@ -73,19 +132,42 @@ impl Body {
         });
         let scroll = gtk4::ScrolledWindow::builder().child(&page).vscrollbar_policy(gtk4::PolicyType::External).hscrollbar_policy(gtk4::PolicyType::External).focusable(false).build();
         let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(4).hexpand(true).valign(gtk4::Align::Center).build();
-        for w in [caption.upcast_ref::<gtk4::Widget>(), scroll.upcast_ref(), detail.upcast_ref()] { texts.append(w) }
+        let parts = gtk4::Box::builder().css_classes(["parts"]).visible(false).build();
+        for w in [caption.upcast_ref::<gtk4::Widget>(), scroll.upcast_ref(), parts.upcast_ref(), detail.upcast_ref()] { texts.append(w) }
         let root = gtk4::Box::builder().css_classes(["body"]).spacing(SPACE).visible(false).build();
         root.append(&tile);
         root.append(&texts);
-        Self { root, tile, cookie, sign, image, caption, texts: sizes, detail, scroll, shown: RefCell::default() }
+        Self { root, tile, cookie, sign, image, caption, texts: sizes, detail, scroll, parts, things: RefCell::default(), progress: OnceCell::new(), texts_box: texts, shown: RefCell::default() }
     }
 
     pub fn show(&self, body: Option<&protocol::Body>) {
         if self.shown.borrow().as_ref() == body { return }
-        self.shown.replace(body.cloned());
+        let before = self.shown.replace(body.cloned()).map(|old| old.parts).unwrap_or_default();
+        let new = body.map_or(&[][..], |body| &body.parts);
+        self.parts.set_visible(!new.is_empty());
+        let mut things = self.things.borrow_mut();
+        while things.len() < new.len() { let first = things.is_empty(); things.push(Thing::new(&self.parts, first)) }
+        let linked = new.iter().any(|part| part.link != Link::None);
+        for (n, thing) in things.iter().enumerate() {
+            match new.get(n) {
+                Some(part) => thing.show(part, linked, before.get(n)),
+                None => { thing.root.set_visible(false); if let Some(line) = &thing.line { line.root.set_visible(false) } }
+            }
+        }
+        drop(things);
         self.root.set_visible(body.is_some());
         let none = protocol::Body::default();
         let body = body.unwrap_or(&none);
+        if let Some(part) = body.progress {
+            let fresh = self.progress.get().is_none_or(|line| !line.get_visible());
+            let line = self.progress.get_or_init(|| {
+                let line = Meter::new(MeterKind::Line);
+                self.texts_box.insert_child_after(&line, Some(&self.parts));
+                line
+            });
+            line.set_visible(true);
+            line.set(part, !fresh);
+        } else if let Some(line) = self.progress.get() { line.set_visible(false) }
         let set = |label: &gtk4::Label, text: Option<&String>| {
             label.set_visible(text.is_some_and(|t| !t.is_empty()));
             label.set_text(text.map_or("", String::as_str));

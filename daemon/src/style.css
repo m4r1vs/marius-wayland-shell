@@ -98,13 +98,72 @@ stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 .tile .mark { margin-bottom: 6px; }
 .tile.selected { border-radius: 48px; }
 
-.card { padding: 16px 16px 0 20px; }
-.card .value { margin-bottom: 4px; font-size: 28px; font-weight: 500; font-feature-settings: "tnum"; }
+.card { padding: 14px 16px 0 20px; }
+.card .value { margin-bottom: 2px; font-size: 28px; font-weight: 500; font-feature-settings: "tnum"; }
 .card .mark { min-width: 28px; min-height: 28px; }
 .card .sign { font-size: 24px; color: inherit; }
 .card .title { font-size: 18px; }
 .card .subtitle { font-size: 15px; }
 .card.selected { border-radius: 36px; }
+
+/* Values, see meter.rs. The part up to the value has the color of the meter itself */
+meter { color: var(--accent); }
+meter .rest { color: var(--secondary-container); }
+meter .grip { color: var(--accent); }
+.active meter { color: var(--secondary); }
+.active meter .rest { color: alpha(var(--on-secondary-container), 0.2); }
+.active meter .grip { color: var(--secondary); }
+.selected meter, .selected meter .grip { color: var(--on-accent); }
+.selected meter .rest { color: alpha(var(--on-accent), 0.3); }
+meter.line { margin-top: 5px; }
+.row meter.line { margin-right: 18px; }
+.body meter.line { margin: 14px 0 8px; }
+.slides .hint { font-feature-settings: "tnum"; opacity: 1; }
+/* Brightness track at the bottom of a card, strictly below the room title */
+.card.slides meter.fill { color: var(--accent); }
+.card.slides meter.fill .rest { color: alpha(var(--on-surface), 0.14); }
+.card.slides.active meter.fill { color: var(--secondary); }
+.card.slides.active meter.fill .rest { color: alpha(var(--on-secondary-container), 0.22); }
+.card.slides.selected meter.fill { color: var(--on-accent); }
+.card.slides.selected meter.fill .rest { color: alpha(var(--on-accent), 0.28); }
+/* On colors of their own */
+.row.bright .sign, .tile.bright .sign { color: rgb(0 0 0 / 80%); }
+.row.deep .sign, .tile.deep .sign { color: white; }
+
+/* Levels: rings around icons, radio signals, and linked body parts */
+stroke.level { color: var(--primary); transition: color 150ms; }
+stroke.rest { color: var(--surface-container-highest); transition: color 150ms; }
+stroke.level.low { color: var(--error); }
+.row stroke.rest, .tile stroke.rest { color: alpha(var(--on-surface), 0.16); }
+.active stroke.rest { color: alpha(var(--on-secondary-container), 0.2); }
+.selected stroke.level { color: var(--on-accent); }
+.selected stroke.rest { color: alpha(var(--on-accent), 0.3); }
+.selected stroke.level.low { color: var(--error-container); }
+.selected.asks stroke.level { color: var(--error); }
+.mark.ringed .sign { font-size: 22px; }
+.mark stroke.signal { color: var(--on-secondary-container); }
+.active .mark stroke.signal { color: var(--on-secondary); }
+.selected .mark stroke.signal { color: var(--accent); }
+@keyframes arrives { from { opacity: 0; } }
+.arrives { animation: arrives 250ms ease-out; }
+
+.thing.active, .thing.urgent { background: none; color: var(--on-surface); }
+.thing blob { color: var(--surface-container-highest); transition: color 200ms; }
+.thing .sign { color: var(--on-surface); font-size: 28px; }
+.thing .sign.letter { font-size: 24px; font-weight: 700; }
+.thing stroke.signal { color: var(--on-surface); }
+.thing.active blob { color: var(--secondary); }
+.thing.active .sign, .thing.active stroke.signal { color: var(--on-secondary); }
+.thing.urgent blob { color: var(--error-container); }
+.thing.urgent .sign, .thing.urgent stroke.signal { color: var(--on-error-container); }
+.thing.off .sign, .thing.off .title, .thing.off .hint { opacity: 0.55; }
+.thing .title { margin-top: 6px; font-size: 18px; font-feature-settings: "tnum"; }
+.thing .hint { font-size: 15px; }
+.thing stroke.rest, .parts .line stroke.rest { color: alpha(var(--on-surface), 0.16); }
+.parts .line { margin: 0 -52px; }
+.parts .line stroke.rest { color: var(--outline); }
+.parts .line.failed stroke.level { color: var(--error); }
+.parts .line .cross { color: var(--error); font-size: 22px; }
 
 /* Leaves, see photo.rs for their corners and the line around the selected one. The current one lies on another leaf */
 .panel.pictures { padding: 20px 20px 14px; }

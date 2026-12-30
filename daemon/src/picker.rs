@@ -44,6 +44,13 @@ const NOTE_MOST: (usize, usize) = (12, 1200);
 const OTHER: &str = "\u{0}other";
 /// Corners of a row that are also corners of its block
 const CORNERS: [(&str, u8); 4] = [("tl", 1), ("tr", 2), ("bl", 4), ("br", 8)];
+/// While a slider moves, its back end hears of it this often, and how long after the last key it is where it stays
+const SLIDES: Duration = Duration::from_millis(50);
+const RESTS: Duration = Duration::from_millis(250);
+/// How long the shell knows better than the back end where a slider is, whose rows can be from before
+const OWNS: Duration = Duration::from_millis(1000);
+/// How far the pointer moves on a card before that is no click any more
+const DRAG: f64 = 8.0;
 /// How long the selection stays where it was after typing, for the rows of a back end that searches itself. Some only
 /// want to know the text, and others can be slow
 const LATE: Duration = Duration::from_millis(250);
@@ -58,7 +65,13 @@ struct Session { id: u64, name: String, given: Given, to: Option<Sender<FromShel
 #[derive(Default)]
 struct Saved { query: String, id: Option<String> }
 
-struct Motion { fade: Spring, height: Spring, scroll: Spring, last: i64, ticking: bool }
+/// The slider that was moved last
+struct Slid { id: String, value: f64, told: Option<(f64, bool)>, theirs: Option<Slider>, timer: Option<glib::SourceId>, rests: Option<glib::SourceId> }
+
+/// The pointer on a slider, from the press until the next one
+struct Grab { id: String, from: Option<(f64, f64)>, moved: bool, down: bool }
+
+struct Motion { fade: Spring, height: Spring, scroll: Spring, /** How much is seen of the waves of a scan */ waves: Spring, last: i64, ticking: bool }
 
 struct Model {
     session: Session,
@@ -124,7 +137,16 @@ struct Model {
     turn: f64,
     /// Of the rows that are busy
     spin: f64,
+    /// Of the waves of a scan
+    wave: f64,
+    /// Rows that came while the others were there. They fade in
+    arrived: HashSet<String>,
+    typed: i64,
     pointer: Option<(f64, f64)>,
+    slid: Option<Slid>,
+    grab: Option<Grab>,
+    /// This frame is for a slider below the pointer
+    held: bool,
     asked: i64,
     frames: Vec<(i64, gdk::FrameTimings)>,
 }
@@ -148,6 +170,8 @@ pub struct Picker {
     heads: RefCell<Vec<gtk4::Label>>,
     footer: gtk4::Box,
     chips: Vec<Chip>,
+    /// The keys that move a slider
+    moves: Chip,
     ruler: gtk4::Label,
     images: Images,
     /// The key that is down, by its place on the keyboard
@@ -218,7 +242,7 @@ impl Picker {
         texts.append(&text);
         texts.append(&hint);
         let status = gtk4::Label::builder().css_classes(["status"]).valign(gtk4::Align::Center).max_width_chars(32).ellipsize(gtk4::pango::EllipsizeMode::End).build();
-        let search = gtk4::Box::builder().css_classes(["search"]).spacing(20).height_request(SEARCH).build();
+        let search = gtk4::Box::builder().css_classes(["search"]).spacing(20).height_request(SEARCH).overflow(gtk4::Overflow::Hidden).build();
         for w in [icon.upcast_ref::<gtk4::Widget>(), texts.upcast_ref(), status.upcast_ref()] { search.append(w) }
         let note = gtk4::Label::builder().css_classes(["note"]).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar).max_width_chars(1).xalign(0.0).visible(false).build();
         let stage = Stage::new();
@@ -229,13 +253,14 @@ impl Picker {
         let panel = gtk4::Box::builder().css_classes(["panel"]).orientation(gtk4::Orientation::Vertical).build();
         let body = Block::new();
         let footer = gtk4::Box::builder().css_classes(["footer"]).spacing(8).halign(gtk4::Align::End).height_request(FOOTER).visible(false).build();
-        let chips: Vec<Chip> = (0..5).map(|_| {
+        let mut chips: Vec<Chip> = (0..6).map(|_| {
             let chip = Chip { root: gtk4::Box::builder().css_classes(["chip"]).spacing(6).valign(gtk4::Align::Center).build(), label: gtk4::Label::builder().max_width_chars(24).ellipsize(gtk4::pango::EllipsizeMode::End).build(), key: gtk4::Label::builder().css_classes(["key"]).build() };
             chip.root.append(&chip.label);
             chip.root.append(&chip.key);
             footer.append(&chip.root);
             chip
         }).collect();
+        let moves = chips.remove(0);
         for w in [note.upcast_ref::<gtk4::Widget>(), body.root.upcast_ref(), stage.upcast_ref(), footer.upcast_ref()] { panel.append(w) }
         let content = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(PAD as i32).build();
         content.append(&search);
@@ -253,10 +278,10 @@ impl Picker {
         let model = Model {
             session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
             selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, entry: String::new(), acted: false, left: None, error: None, note: None,
-            motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), last: 0, ticking: false },
-            open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, pointer: None, asked: 0, frames: vec![],
+            motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), waves: still(motion().default), last: 0, ticking: false },
+            open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, wave: 0.0, arrived: HashSet::new(), typed: 0, pointer: None, slid: None, grab: None, held: false, asked: 0, frames: vec![],
         };
-        let picker = Rc::new(Self { window, canvas, content, search, icon, cookie, sign, portrait, text, hint, status, note, panel, body, stage, heads: RefCell::default(), footer, chips, ruler, images: Images::default(), held: Cell::default(), model: RefCell::new(model) });
+        let picker = Rc::new(Self { window, canvas, content, search, icon, cookie, sign, portrait, text, hint, status, note, panel, body, stage, heads: RefCell::default(), footer, chips, moves, ruler, images: Images::default(), held: Cell::default(), model: RefCell::new(model) });
         picker.connect();
         if !animated() { picker.window.add_css_class("still") }
         // Styles, fonts and the first widgets are loaded now and not when it opens
@@ -275,14 +300,25 @@ impl Picker {
         let pointer = gtk4::EventControllerMotion::new();
         // Only a pointer that really moves selects, not one that rests where the window opens
         pointer.connect_motion(glib::clone!(#[weak] this, move |_, x, y| {
-            if this.model.borrow_mut().pointer.replace((x, y)).is_some_and(|last| last != (x, y)) && let Some(at) = this.at(x, y) { this.select(at, None) }
+            let moved = this.model.borrow_mut().pointer.replace((x, y)).is_some_and(|last| last != (x, y));
+            if moved && !this.model.borrow().grab.as_ref().is_some_and(|g| g.down) && let Some(at) = this.at(x, y) { this.select(at, None) }
         }));
         this.content.add_controller(pointer);
         let click = gtk4::GestureClick::new();
-        click.connect_released(glib::clone!(#[weak] this, move |_, _, x, y| if let Some(at) = this.at(x, y) { this.select(at, None); this.act(0) }));
+        click.connect_released(glib::clone!(#[weak] this, move |_, _, x, y| {
+            if this.model.borrow().grab.as_ref().is_some_and(|g| g.moved) { return }
+            if let Some(at) = this.at(x, y) { this.select(at, None); this.act(0) }
+        }));
         this.content.add_controller(click);
+        let drag = gtk4::GestureDrag::new();
+        drag.connect_drag_begin(glib::clone!(#[weak] this, move |_, x, y| this.grab(x, y)));
+        drag.connect_drag_update(glib::clone!(#[weak] this, move |drag, dx, dy| if let Some((x, y)) = drag.start_point() { this.drag(x + dx, y + dy, dx) }));
+        drag.connect_drag_end(glib::clone!(#[weak] this, move |_, _, _| this.let_go()));
+        this.content.add_controller(drag);
         let wheel = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
         wheel.connect_scroll(glib::clone!(#[weak] this, #[upgrade_or] glib::Propagation::Proceed, move |wheel, _, dy| {
+            let over = { let m = this.model.borrow(); m.pointer.filter(|_| m.end() == 0.0) }.and_then(|(x, y)| this.at(x, y));
+            if let Some(at) = over && dy != 0.0 && this.model.borrow().slider(at).is_some() { this.select(at, None); this.nudge(dy < 0.0); return glib::Propagation::Stop }
             let step = if wheel.unit() == gdk::ScrollUnit::Wheel { let m = this.model.borrow(); m.row() + m.gap() } else { 1.0 };
             { let mut m = this.model.borrow_mut(); let end = m.end(); m.wheel = true; m.motion.scroll.target = (m.motion.scroll.target + dy * step).clamp(0.0, end); }
             this.moving();
@@ -343,6 +379,7 @@ impl Picker {
             m.frames.clear();
             m.asked = asked;
             m.pointer = None;
+            m.forget_slide();
             m.error = None;
             if let Some((_, timer)) = m.note.take() { timer.remove() }
         }
@@ -388,12 +425,12 @@ impl Picker {
                 { let mut m = self.model.borrow_mut(); let next = m.neighbour(&ids); m.items.retain(|i| !ids.contains(&i.row.id)); m.reindex(); if next.is_some() { m.selected = next } }
                 self.refresh();
             }
-            ToShell::Set(rows) => { self.model.borrow_mut().set(rows); self.ready() }
+            ToShell::Set(rows) => { self.model.borrow_mut().set(rows); self.ready(); self.model.borrow_mut().arrived.clear() }
             ToShell::Clear(_) => self.model.borrow_mut().empty(),
-            ToShell::Done(_) => { self.model.borrow_mut().view.busy = false; self.ready() }
+            ToShell::Done(_) => { { let mut m = self.model.borrow_mut(); (m.view.busy, m.view.scan) = (false, false); } self.ready() }
             // An empty one only takes the last one away
             ToShell::Error(error) if error.text.is_empty() => { self.model.borrow_mut().error = None; self.refresh() }
-            ToShell::Error(error) => { self.forget_note(); { let mut m = self.model.borrow_mut(); m.error = Some(error.text); m.view.busy = false; } self.ready() }
+            ToShell::Error(error) => { self.forget_note(); self.model.borrow_mut().give_back(); { let mut m = self.model.borrow_mut(); m.error = Some(error.text); (m.view.busy, m.view.scan) = (false, false); } self.ready() }
             ToShell::Note(note) => self.tell_user(note.text),
             ToShell::Close(_) => self.close(Reason::Picked),
         }
@@ -420,9 +457,11 @@ impl Picker {
         let given = query.is_some();
         if new {
             self.forget_note();
+            self.tell_slide(true);
             let saved = {
                 let mut m = self.model.borrow_mut();
                 m.catch_up();
+                m.forget_slide();
                 // Half of a password is not kept, or it would be there again on the next page with this name
                 let typed = if m.view.input == Input::Secret { String::new() } else { self.text.text().into() };
                 let old = Saved { query: typed, id: m.selected.take() };
@@ -464,7 +503,8 @@ impl Picker {
         let rows = !matches!(view.layout, Layout::Prompt | Layout::Text);
         // It has not heard of what was typed while the page had another `input`, such as before the program was there
         let unheard = !new && !given && view.input == Input::Query && self.model.borrow().view.input != Input::Query && !self.text.text().is_empty();
-        { let mut m = self.model.borrow_mut(); m.confirm = None; m.view = view; m.version += 1; let v = m.version; for i in &mut m.items { (i.version, i.height, i.measured) = (v, 0.0, false) } }
+        // A question stays while the page around it changes, such as the bytes of a transfer
+        { let mut m = self.model.borrow_mut(); if new { m.confirm = None } m.view = view; m.version += 1; let v = m.version; for i in &mut m.items { (i.version, i.height, i.measured) = (v, 0.0, false) } }
         if unheard { self.send_query() }
         // Without waiting if it takes longer anyway. A plugin that is registered with a view sends that again before its
         // first rows, which is not yet what the window waits for
@@ -512,6 +552,8 @@ impl Picker {
     // ---- What the user does
 
     fn tell(&self, message: FromShell) {
+        // The last value comes before what is done next
+        if !matches!(message, FromShell::Slide(_)) { self.tell_slide(true) }
         let m = self.model.borrow();
         if let (Some(to), false) = (&m.session.to, m.session.done) { let _ = to.try_send(message); }
     }
@@ -521,6 +563,7 @@ impl Picker {
         {
             let mut m = self.model.borrow_mut();
             if m.changing { return }
+            m.typed = glib::monotonic_time();
             m.confirm = None;
             m.still = true;
             m.stepped = false;
@@ -560,6 +603,14 @@ impl Picker {
         let vi = ctrl || mods == gdk::ModifierType::ALT_MASK;
         let own = || self.model.borrow().actions().iter().position(|a| a.key.as_deref().is_some_and(|k| is_key(k, key, mods)));
         if own().is_some() { self.catch_up() }
+        // On a row with a slider, sideways is its value. Where that is another column, with Shift
+        let side = match key { Key::Right => Some((true, true)), Key::Left => Some((false, true)), Key::l | Key::L if vi_shift(mods) => Some((true, false)), Key::h | Key::H if vi_shift(mods) => Some((false, false)), _ => None };
+        if let Some((up, arrow)) = side && self.model.borrow().slides() {
+            let (one, moved) = { let m = self.model.borrow(); (m.columns() == 1, m.stepped) };
+            let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+            let ends = self.text.text().is_empty() || moved || up && self.text.position() >= self.text.text().chars().count() as i32;
+            if shift || one && (!arrow || mods.is_empty() && ends) { self.nudge(up); return true }
+        }
         let (columns, stepped, own) = { let m = self.model.borrow(); (m.columns() as i64, m.stepped, own()) };
         if self.forget_note() { self.refresh() }
         // One that is held would answer its own question, or act on the page that comes next
@@ -731,6 +782,119 @@ impl Picker {
         self.moving();
     }
 
+    // ---- Sliders
+
+    fn on_track(&self, id: &str, x: f64, y: f64) -> Option<f64> {
+        let m = self.model.borrow();
+        let slider = m.cells.get(id).filter(|cell| cell.kind == Kind::Row)?.slider()?;
+        let p = self.content.compute_point(slider, &graphene::Point::new(x as f32, y as f32))?;
+        (p.x() > -16.0 && p.x() < slider.width() as f32 + 16.0).then(|| slider.part_at(p.x() as f64))
+    }
+    fn grab(self: &Rc<Self>, x: f64, y: f64) {
+        self.model.borrow_mut().grab = None;
+        let Some(at) = self.at(x, y) else { return };
+        let Some((id, slider)) = self.model.borrow().slider(at) else { return };
+        let part = self.on_track(&id, x, y);
+        let card = self.model.borrow().cells.get(&id).is_some_and(|cell| cell.kind == Kind::Card);
+        if part.is_none() && !card { return }
+        self.model.borrow_mut().grab = Some(Grab { id: id.clone(), from: part.is_none().then_some((x, slider.part())), moved: part.is_some(), down: true });
+        let Some(part) = part else { return };
+        self.select(at, None);
+        self.hold(&id, true);
+        self.slide(&id, slider.whole(part), true);
+    }
+    fn drag(self: &Rc<Self>, x: f64, y: f64, dx: f64) {
+        let Some((id, from, moved)) = self.model.borrow().grab.as_ref().filter(|g| g.down).map(|g| (g.id.clone(), g.from, g.moved)) else { return };
+        if !moved {
+            if dx.abs() < DRAG { return }
+            self.model.borrow_mut().grab.as_mut().expect("grab").moved = true;
+            let at = { let m = self.model.borrow(); m.index.get(&id).and_then(|i| m.shown.iter().position(|s| s == i)) };
+            if let Some(at) = at { self.select(at, None) }
+        }
+        let slider = { let m = self.model.borrow(); m.index.get(&id).and_then(|&i| m.items[i].row.slider.clone()) };
+        let Some(slider) = slider else { return };
+        let part = match from {
+            Some((_, part)) => part + (dx - DRAG.copysign(dx)) / self.model.borrow().cell_width(),
+            None => { let m = self.model.borrow(); let Some(track) = m.cells.get(&id).and_then(|c| c.slider()) else { return }; let Some(p) = self.content.compute_point(track, &graphene::Point::new(x as f32, y as f32)) else { return }; track.part_at(p.x() as f64) }
+        };
+        self.slide(&id, slider.whole(part.clamp(0.0, 1.0)), true);
+    }
+    fn let_go(self: &Rc<Self>) {
+        let Some(id) = self.model.borrow_mut().grab.as_mut().map(|g| { g.down = false; g.id.clone() }) else { return };
+        self.hold(&id, false);
+        if self.model.borrow().slid.as_ref().is_some_and(|s| s.id == id) { self.rest() }
+    }
+    fn hold(&self, id: &str, held: bool) { if let Some(slider) = self.model.borrow().cells.get(id).and_then(|cell| cell.slider()) { slider.hold(held) } }
+
+    fn nudge(self: &Rc<Self>, up: bool) {
+        let Some((id, slider)) = ({ let m = self.model.borrow(); m.position().and_then(|p| m.slider(p)) }) else { return };
+        { let mut m = self.model.borrow_mut(); (m.stepped, m.moved, m.confirm) = (true, true, None) }
+        self.slide(&id, slider.next(up), false);
+        let this = self;
+        let timer = glib::timeout_add_local_once(RESTS, glib::clone!(#[weak] this, move || { if let Some(slid) = &mut this.model.borrow_mut().slid { slid.rests = None } this.rest() }));
+        if let Some(slid) = &mut self.model.borrow_mut().slid && let Some(old) = slid.rests.replace(timer) { old.remove() }
+    }
+
+    fn slide(self: &Rc<Self>, id: &str, value: f64, held: bool) {
+        {
+            let mut guard = self.model.borrow_mut();
+            let m = &mut *guard;
+            if m.slid.as_ref().is_some_and(|s| s.id != id) { drop(guard); self.tell_slide(true); guard = self.model.borrow_mut(); guard.forget_slide(); }
+            let m = &mut *guard;
+            m.version += 1;
+            let (version, Some(&i)) = (m.version, m.index.get(id)) else { return };
+            let Some(slider) = &mut m.items[i].row.slider else { return };
+            let same = slider.value == value;
+            slider.value = value;
+            m.items[i].version = version;
+            m.error = None;
+            m.held = held;
+            let slid = m.slid.get_or_insert_with(|| Slid { id: id.into(), value, told: None, theirs: None, timer: None, rests: None });
+            slid.value = value;
+            if let Some(rests) = slid.rests.take() { rests.remove() }
+            if !same { slid.told = slid.told.map(|(told, _)| (told, false)) }
+        }
+        self.tell_slides();
+        self.head();
+        self.apply();
+        self.model.borrow_mut().held = false;
+    }
+    fn tell_slide(&self, done: bool) {
+        let slide = {
+            let mut guard = self.model.borrow_mut();
+            let m = &mut *guard;
+            let Some(slid) = &mut m.slid else { return };
+            if slid.told.is_some_and(|(value, told)| value == slid.value && (told || !done)) { return }
+            slid.told = Some((slid.value, done));
+            Slide { view: m.view.id.clone(), id: slid.id.clone(), value: slid.value, done }
+        };
+        self.tell(FromShell::Slide(slide));
+    }
+    fn tell_slides(self: &Rc<Self>) {
+        if self.model.borrow().slid.as_ref().is_none_or(|s| s.timer.is_some() || s.told.is_some_and(|(value, _)| value == s.value)) { return }
+        self.tell_slide(false);
+        let this = self;
+        let timer = glib::timeout_add_local_once(SLIDES, glib::clone!(#[weak] this, move || {
+            if let Some(slid) = &mut this.model.borrow_mut().slid { slid.timer = None }
+            this.tell_slides();
+        }));
+        if let Some(slid) = &mut self.model.borrow_mut().slid { slid.timer = Some(timer) }
+    }
+    fn rest(self: &Rc<Self>) {
+        let this = self;
+        {
+            let mut m = self.model.borrow_mut();
+            let Some(slid) = &mut m.slid else { return };
+            if let Some(timer) = slid.timer.take() { timer.remove() }
+            let ends = glib::timeout_add_local_once(OWNS, glib::clone!(#[weak] this, move || {
+                { let mut m = this.model.borrow_mut(); if let Some(slid) = &mut m.slid { slid.rests = None } m.give_back() }
+                this.refresh();
+            }));
+            if let Some(old) = slid.rests.replace(ends) { old.remove() }
+        }
+        self.tell_slide(true);
+    }
+
     fn at(&self, x: f64, y: f64) -> Option<usize> {
         let p = self.content.compute_point(&self.stage, &graphene::Point::new(x as f32, y as f32))?;
         let (x, y) = (p.x() as f64, p.y() as f64);
@@ -742,6 +906,7 @@ impl Picker {
 
     pub fn close(self: &Rc<Self>, reason: Reason) {
         if self.model.borrow().session.done { return }
+        self.tell_slide(true);
         if let Some(hold) = self.model.borrow_mut().hold.take() { hold.remove() }
         let was_open = { let mut m = self.model.borrow_mut(); m.motion.fade.target = 0.0; std::mem::replace(&mut m.open, false) };
         server::menu_is(None);
@@ -766,6 +931,7 @@ impl Picker {
 
     /// Tells the session that it is over
     fn finish(&self, reason: Reason) {
+        self.tell_slide(true);
         let mut m = self.model.borrow_mut();
         m.session.done = true;
         if let Some(to) = m.session.to.take() { let _ = to.try_send(FromShell::Closed(Closed { reason })); }
@@ -806,6 +972,12 @@ impl Picker {
         if note.is_some() || v.body.is_some() { self.stage.add_css_class("under") } else { self.stage.remove_css_class("under") }
         if m.shown.is_empty() { self.body.root.add_css_class("alone") } else { self.body.root.remove_css_class("alone") }
         self.footer.set_visible(m.keyed && !m.shown.is_empty());
+        let slides = m.position().and_then(|p| m.slider(p)).map(|(_, slider)| slider);
+        self.moves.root.set_visible(slides.is_some());
+        if let Some(slider) = slides {
+            self.moves.label.set_text(slider.label.as_deref().unwrap_or("Adjust"));
+            self.moves.key.set_text(if m.columns() == 1 { "←  →" } else { "Shift + ←  →" });
+        }
         if m.keyed {
             let actions = if m.shown.is_empty() { vec![] } else { m.actions() };
             let mut keyed = actions.iter().filter(|a| a.key.is_some());
@@ -889,6 +1061,7 @@ impl Picker {
             self.content.set_width_request(width);
             m.width = inside;
             m.wheel = false;
+            m.motion.waves.target = if m.view.scan && m.open { 1.0 } else { 0.0 };
             m.lay_out();
             m.follow();
             self.settle(m);
@@ -934,7 +1107,7 @@ impl Picker {
     fn moving(self: &Rc<Self>) {
         let start = {
             let mut m = self.model.borrow_mut();
-            if !animated() { let o = &mut m.motion; for s in [&mut o.fade, &mut o.height, &mut o.scroll] { s.jump(s.target) } }
+            if !animated() { let o = &mut m.motion; for s in [&mut o.fade, &mut o.height, &mut o.scroll, &mut o.waves] { s.jump(s.target) } }
             let start = !std::mem::replace(&mut m.motion.ticking, true);
             if start { m.motion.last = 0 }
             start
@@ -950,13 +1123,19 @@ impl Picker {
                 m.motion.last = now;
                 let o = &mut m.motion;
                 // `|` and not `||`: every spring has to move
-                let mut going = [&mut o.fade, &mut o.height, &mut o.scroll].into_iter().fold(false, |on, s| s.step(dt) | on);
+                let mut going = [&mut o.fade, &mut o.height, &mut o.scroll, &mut o.waves].into_iter().fold(false, |on, s| s.step(dt) | on);
                 for cell in m.cells.values_mut() { for s in &mut cell.off { going |= s.step(dt) } }
-                if m.view.busy && m.open && animated() {
+                if m.view.busy && !m.view.scan && m.open && animated() {
                     m.turn += dt * 1.6;
                     this.cookie.set_shape(Shape { lobes: 9, size: 64.0, depth: 0.09, turn: m.turn }, false);
                     going = true;
                 }
+                if m.open && animated() && (m.view.scan || m.motion.waves.value > 0.0) {
+                    if m.motion.waves.value == 0.0 { m.wave = 0.0 }
+                    m.wave += dt / 4.5;
+                    going = true;
+                }
+                this.cookie.set_waves(m.wave, m.motion.waves.value.clamp(0.0, 1.0));
                 if m.open && animated() && m.cells.values().any(|c| c.busy) {
                     m.spin += dt * 2.4;
                     for cell in m.cells.values().filter(|c| c.busy) { cell.turn(m.spin) }
@@ -982,7 +1161,7 @@ impl Picker {
         let ids: HashMap<&str, Kind> = wanted.iter().map(|&p| (m.items[m.shown[p]].row.id.as_str(), m.kind(m.shown[p]))).collect();
         let gone: Vec<String> = m.cells.iter().filter(|(id, c)| ids.get(id.as_str()) != Some(&c.kind)).map(|(id, _)| id.clone()).collect();
         for id in gone { let cell = m.cells.remove(&id).expect("cell"); cell.root.set_visible(false); m.spare.push(cell) }
-        let look = Look { lines: m.view.lines, below: m.columns() > 1, marked: false, picture: m.picture() };
+        let look = Look { lines: m.view.lines, below: m.columns() > 1, marked: false, moves: false, held: m.held, picture: m.picture() };
         let danger = m.confirm.as_ref().is_some_and(|(_, action)| action.danger);
         let mut places = Vec::with_capacity(wanted.len());
         for p in wanted {
@@ -995,7 +1174,8 @@ impl Picker {
                 m.cells.insert(id.clone(), cell);
             }
             let cell = m.cells.get_mut(id).expect("cell");
-            if fresh || m.still { cell.root.add_css_class("still") }
+            if (fresh && !m.arrived.contains(id)) || m.still { cell.root.add_css_class("still") }
+            if fresh { if m.arrived.contains(id) { cell.root.add_css_class("arrives") } else { cell.root.remove_css_class("arrives") } }
             if fresh {
                 // Not animated from what it was before
                 cell.root.set_visible(true);
@@ -1007,7 +1187,7 @@ impl Picker {
                 for (s, d) in cell.off.iter_mut().zip([cell.at.x - at.x, cell.at.y - at.y]) { let v = (s.value + d).clamp(-ROW, ROW); s.value = v; s.target = 0.0 }
             }
             cell.at = at;
-            if fresh || cell.version != item.version { cell.version = item.version; cell.bind(&item.row, Look { marked: m.marked.contains(id), ..look }, &self.images) }
+            if fresh || cell.version != item.version { cell.version = item.version; cell.bind(&item.row, Look { marked: m.marked.contains(id), moves: !fresh, ..look }, &self.images) }
             if fresh || cell.root.has_css_class("selected") != on { cell.select(on, !fresh && !m.still) }
             cell.turned(p % 2 == 1);
             for (class, on) in CORNERS.map(|(class, bit)| (class, m.corners[p] & bit != 0)).into_iter().chain([("asks", on && danger)]) {
@@ -1037,6 +1217,7 @@ impl Picker {
             m.heads.clear();
             m.selected = None;
             m.want = None;
+            m.forget_slide();
             let cells: Vec<RowCell> = m.cells.drain().map(|(_, c)| c).collect();
             for mut cell in cells { cell.root.set_visible(false); cell.bind(&Row::default(), Look { lines: 1, ..Default::default() }, &self.images); m.spare.push(cell) }
             for label in labels.iter() { label.set_text(""); label.set_visible(false) }
@@ -1076,13 +1257,42 @@ fn is_key(name: &str, key: gdk::Key, mods: gdk::ModifierType) -> bool {
     mods == want && key.to_lower().name().is_some_and(|n| n.eq_ignore_ascii_case(last))
 }
 
+/// Ctrl or Alt, with or without Shift
+fn vi_shift(mods: gdk::ModifierType) -> bool { let rest = mods - gdk::ModifierType::SHIFT_MASK; rest == gdk::ModifierType::CONTROL_MASK || rest == gdk::ModifierType::ALT_MASK }
+
 /// What Enter does with text that is no row
 fn typed_action(other: &Other) -> Action { Action { confirm: other.confirm.clone(), danger: other.danger, ..Action::new(&other.id, &other.label) } }
 
 impl Model {
     fn columns(&self) -> usize { match self.view.layout { Layout::Grid if self.view.columns == 0 => 10, Layout::Buttons if self.view.columns == 0 => 3, _ if self.view.columns > 0 => self.view.columns.into(), _ => 1 } }
 
-    fn put(&mut self, row: Row) {
+    fn slider(&self, at: usize) -> Option<(String, Slider)> {
+        let row = &self.items[*self.shown.get(at)?].row;
+        let ready = !row.state.iter().any(|s| matches!(s, State::Disabled | State::Busy)) && matches!(self.kind(self.shown[at]), Kind::Row | Kind::Card);
+        Some((row.id.clone(), row.slider.clone().filter(|_| ready)?))
+    }
+    fn slides(&self) -> bool { self.position().is_some_and(|p| self.slider(p).is_some()) }
+    fn own(&mut self, row: &mut Row) {
+        let Some(slid) = self.slid.as_mut().filter(|s| s.id == row.id) else { return };
+        let Some(slider) = &mut row.slider else { return };
+        slid.theirs = Some(slider.clone()).filter(|s| s.value != slid.value);
+        slider.value = slid.value;
+    }
+    fn give_back(&mut self) {
+        let Some(Slid { id, theirs, .. }) = self.forget_slide() else { return };
+        let (Some(theirs), Some(&i)) = (theirs, self.index.get(&id)) else { return };
+        let mut row = self.items[i].row.clone();
+        row.slider = Some(theirs);
+        self.put(row);
+    }
+    fn forget_slide(&mut self) -> Option<Slid> {
+        let mut slid = self.slid.take()?;
+        for timer in [slid.timer.take(), slid.rests.take()].into_iter().flatten() { timer.remove() }
+        Some(slid)
+    }
+
+    fn put(&mut self, mut row: Row) {
+        self.own(&mut row);
         self.version += 1;
         let lower = |t: &Option<String>| t.as_deref().unwrap_or_default().to_lowercase();
         let more = if self.view.search == Search::Title { lower(&row.keywords) } else { format!("{} {} {}", lower(&row.subtitle), lower(&row.hint), lower(&row.keywords)) };
@@ -1098,13 +1308,19 @@ impl Model {
     /// Exactly these, in this order. What did not change is not drawn again
     fn set(&mut self, rows: Vec<Row>) {
         self.catch_up();
+        if self.open && !self.shown.is_empty() && glib::monotonic_time() - self.typed > 400_000 && self.view.scan {
+            self.still = false;
+            for cell in self.cells.values() { cell.root.remove_css_class("still") }
+            self.arrived = rows.iter().filter(|row| !self.index.contains_key(&row.id)).map(|row| row.id.clone()).collect();
+        }
         // On a page that the back end searches the first row is the best one, until the user has chosen another
         // Nor does the typed text stay selected, if it only was as nothing else was there
         let at = self.position().filter(|_| self.moved || self.view.input != Input::Query && self.selected.as_deref() != Some(OTHER));
         let mut old: HashMap<String, Item> = std::mem::take(&mut self.items).into_iter().map(|i| (i.row.id.clone(), i)).collect();
         self.index.clear();
         let other = old.remove(OTHER).map(|i| i.row);
-        for row in rows.into_iter().chain(other) {
+        for mut row in rows.into_iter().chain(other) {
+            self.own(&mut row);
             match old.remove(&row.id).filter(|item| item.row == row) {
                 Some(item) if !self.index.contains_key(&item.row.id) => { self.index.insert(item.row.id.clone(), self.items.len()); self.items.push(item) }
                 _ => self.put(row),
@@ -1145,7 +1361,7 @@ impl Model {
     fn has_keys(&self) -> bool {
         let keyed = |actions: &[Action]| actions.iter().any(|a| a.key.is_some());
         let view = keyed(&self.view.actions);
-        self.shown.iter().map(|&i| &self.items[i].row).filter(|row| row.id != OTHER).any(|row| if row.actions.is_empty() { view } else { keyed(&row.actions) })
+        self.shown.iter().map(|&i| &self.items[i].row).filter(|row| row.id != OTHER).any(|row| row.slider.is_some() || if row.actions.is_empty() { view } else { keyed(&row.actions) })
     }
 
     /// The typed text as a row, if the view wants that
@@ -1162,7 +1378,7 @@ impl Model {
     fn kind(&self, item: usize) -> Kind {
         match self.view.layout {
             Layout::Tiles if self.pictures => Kind::Picture,
-            Layout::Tiles if self.items[item].row.value.is_some() => Kind::Card,
+            Layout::Tiles if self.items[item].row.value.is_some() || self.items[item].row.slider.is_some() => Kind::Card,
             Layout::Tiles => Kind::Tile,
             Layout::Buttons => if self.columns() > 2 { Kind::Button } else { Kind::Answer },
             Layout::Grid => Kind::Grid,
@@ -1341,8 +1557,8 @@ mod tests {
         let mut m = Model {
             session: Session::default(), view: View { input: Input::Query, ..Default::default() }, items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
             selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: (0, 0), room: 0.0, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, entry: String::new(), acted: false, left: None, error: None, note: None,
-            motion: Motion { fade: still(), height: still(), scroll: still(), last: 0, ticking: false },
-            open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, pointer: None, asked: 0, frames: vec![],
+            motion: Motion { fade: still(), height: still(), scroll: still(), waves: still(), last: 0, ticking: false },
+            open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, wave: 0.0, arrived: HashSet::new(), typed: 0, pointer: None, slid: None, grab: None, held: false, asked: 0, frames: vec![],
         };
         set(&mut m, ids);
         m
