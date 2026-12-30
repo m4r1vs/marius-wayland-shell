@@ -435,9 +435,10 @@ impl Picker {
         let unheard = !new && !given && view.input == Input::Query && self.model.borrow().view.input != Input::Query && !self.text.text().is_empty();
         { let mut m = self.model.borrow_mut(); m.confirm = None; m.view = view; m.version += 1; let v = m.version; for i in &mut m.items { (i.version, i.height, i.measured) = (v, 0.0, false) } }
         if unheard { self.send_query() }
-        // Without waiting if it takes longer anyway
-        let slow = { let m = self.model.borrow(); m.view.busy && !m.open };
-        if !new || !rows || slow { return self.ready() }
+        // Without waiting if it takes longer anyway. A plugin that is registered with a view sends that again before its
+        // first rows, which is not yet what the window waits for
+        let (busy, open, waits) = { let m = self.model.borrow(); (m.view.busy, m.open, m.hold.is_some()) };
+        if !rows || busy && !open || !new && (busy || !waits) { return self.ready() }
         let mut m = self.model.borrow_mut();
         if m.hold.is_none() {
             let this = self;
@@ -799,8 +800,10 @@ impl Picker {
             let there = |id: &String| m.index.get(id).is_some_and(|i| m.shown.contains(i));
             if m.want.as_ref().is_some_and(there) { m.selected = m.want.take(); m.moved = true }
             let known = m.selected.as_ref().is_some_and(there);
-            let near = m.near.take().filter(|_| !known && !m.shown.is_empty()).map(|p| p.min(m.shown.len() - 1));
+            let near = m.near.take().filter(|_| !known).and_then(|p| m.beside(p));
             if !known || !m.moved { m.selected = m.shown.get(near.unwrap_or(0)).map(|&i| m.items[i].row.id.clone()) }
+            // The typed text is only selected as nothing else is there, so it makes way for a row that comes
+            if !known && m.selected.as_deref() == Some(OTHER) { m.moved = false }
             if !m.still_asks() { m.confirm = None }
         }
         self.head();
@@ -1088,10 +1091,17 @@ impl Model {
     }
     fn position(&self) -> Option<usize> { let i = *self.index.get(self.selected.as_ref()?)?; self.shown.iter().position(|&s| s == i) }
 
+    /// The place for the selection when the row there is gone. Not that of the typed text, which would be something else
+    /// than what the user has selected, unless nothing else is there
+    fn beside(&self, at: usize) -> Option<usize> {
+        let at = at.min(self.shown.len().checked_sub(1)?);
+        Some((0..=at).rev().chain(at + 1..self.shown.len()).find(|&p| self.items[self.shown[p]].row.id != OTHER).unwrap_or(at))
+    }
+
     /// The row that is selected when the selected one is among those that go
     fn neighbour(&self, gone: &[String]) -> Option<String> {
         let at = self.position().filter(|_| self.selected.as_ref().is_some_and(|s| gone.contains(s)))?;
-        let id = |&i: &usize| Some(&self.items[i].row.id).filter(|id| !gone.contains(id)).cloned();
+        let id = |&i: &usize| Some(&self.items[i].row.id).filter(|id| *id != OTHER && !gone.contains(id)).cloned();
         self.shown[at..].iter().find_map(id).or_else(|| self.shown[..at].iter().rev().find_map(id))
     }
 

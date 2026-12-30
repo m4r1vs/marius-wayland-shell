@@ -148,6 +148,12 @@ plugins() {
   page late 0.3; key hello; sleep 0.9; ok "input query: what was typed before is told" "$(told query)" "ask hello"
   page secret 0.3; key half; sleep 1.3; combo enter; ok "secret: half of one does not come back with its page" "$(told submit)" "password "
   page found 0.3; key doc; sleep 1; combo enter; ok "other always: a row that comes later is better" "$(picked)" "docs open doc"
+  page goes; key doc; combo enter 0.8; combo enter; ok "other always: and one that was gone for a moment" "$(picked)" "docs open doc,docs open doc"
+  page goes; key do; combo down; combo enter; combo enter; ok "other always: the text does not take the place of a row that goes" "$(picked)" "down open do,docs open do"
+  page goes; key "~/"; combo up; combo up; combo enter; combo enter; ok "other always: nor of one that is removed" "$(picked)" "clips open ~/,down open ~/"
+  page goes; key doc; combo down; combo enter; ok "other always: it is taken if the user has gone there" "$(picked)" "- path doc"
+  page alone; sleep 0.4; shot alone; page leads; shot leads; combo enter 0.6; shot led; ok "a page without rows after one with some: only the field is left" "$(height led)" "$(height alone)"; ok "(which was higher)" "$(($(height leads) > $(height led)))" 1
+  [ -z "$(state menu)" ] || combo esc; in_box '$1 menu early'; sleep 0.5; ok "a registered view waits for the first rows" "$(in_box '$1 stats' | awk '{print ($4 >= 20)}')" 1; shot early; combo esc
   page search; key wmr; combo enter; ok "search title: letters of a title are no match" "$(picked)" ""; page order; key hall; combo enter; ok "sort none: nor is a row above the one that was meant" "$(picked)" "hall open hall"
   page cards; key bd; combo left; key e; combo enter; ok "left moves the cursor in a text" "$(picked)" "r3 open bed"
   page cards; key oo; combo right; combo left; combo enter; ok "left moves the selection back that right has moved" "$(picked)" "r3 open oo"
@@ -161,6 +167,7 @@ plugins() {
   bg 'printf "%s\n" one two | $1 pick --other "Use it" --json --icon link'; key on; shot pick-other; combo enter; ok "pick --json: a row" "$(out)" '{"id":"one"}'
   bg 'printf "%s\n" one two | $1 pick --other "Use it" --json'; key on; combo ctrl+enter; ok "pick --json: text" "$(out)" '{"text":"on"}'
   bg 'printf "%s\n" one two | $1 pick --other "Use it"'; key three; combo enter; ok "pick --other: text" "$(out)" three
+  bg '{ sleep 1.2; echo one; } | $1 pick --other "Use it" --json'; key on; sleep 1; combo enter; ok "pick --json: a row that comes after the text" "$(out)" '{"id":"one"}'
   bg 'printf "%s\n" one two | $1 pick --multi --json'; combo enter; ok "pick --json --multi" "$(out)" '{"ids":["one"]}'
   in_box 'echo one | WAYLAND_SHELL_SOCKET=/tmp/none "$1" pick 2>/dev/null; echo $? >/tmp/sbx/code'; ok "pick: 2 if there is no shell" "$(code)" 2
   # Beside the menu, the pointer is over the windows below

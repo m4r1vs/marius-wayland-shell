@@ -84,6 +84,16 @@ const PAGES: &[(&str, &str)] = &[
     ("found", r#"
 {"view": {"id": "main", "search": "title", "placeholder": "Select Folder…", "icon": {"name": "folder"}, "other": {"id": "path", "label": "Use this path", "when": "always"}}}
 {"done": {}}"#),
+    // The ones that are found go again
+    ("goes", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Select Folder…", "icon": {"name": "folder"}, "other": {"id": "path", "label": "Use this path", "when": "always"}}}
+{"rows": [{"id": "docs", "title": "~/Documents"}, {"id": "down", "title": "~/Downloads"}, {"id": "pics", "title": "~/Pictures"}, {"id": "clips", "title": "~/Music and Videos"}]}"#),
+    ("leads", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Conversation…"}}
+{"rows": [{"id": "reply", "title": "Reply"}, {"id": "copy", "title": "Copy"}, {"id": "pin", "title": "Pin"}]}"#),
+    // Registered with this view, so the program only says it again before it has rows
+    ("early", r#"
+{"view": {"id": "main", "search": "title", "placeholder": "Note…"}}"#),
     ("order", r#"
 {"view": {"id": "main", "sort": "none", "placeholder": "Room…", "icon": {"name": "lights"}}}
 {"rows": [{"id": "off", "title": "The Small Lamps"}, {"id": "hall", "title": "Hall"}]}"#),
@@ -146,6 +156,7 @@ fn main() {
             say(lines.lines().nth(1).expect("a view"));
         }); }
         "found" => { thread::spawn(|| { thread::sleep(Duration::from_millis(900)); say(r#"{"set": [{"id": "docs", "title": "~/Documents", "icon": {"name": "folder"}}, {"id": "pics", "title": "~/Pictures", "icon": {"name": "folder"}}]}"#) }); }
+        "early" => { thread::sleep(Duration::from_millis(25)); say(r#"{"rows": [{"id": "a", "title": "A Note"}, {"id": "b", "title": "Another One"}]}"#) }
         "leaves" => { thread::spawn(|| { thread::sleep(Duration::from_millis(1200)); send(ToShell::Remove(vec!["gone".into()])); }); }
         "icons" => {
             send(ToShell::View(Box::new(View { id: "main".into(), columns: 3, placeholder: Some("Icon…".into()), ..Default::default() })));
@@ -154,6 +165,7 @@ fn main() {
         }
         _ => {}
     }
+    let mut back = false;
     for event in events() {
         writeln!(log, "{}", serde_json::to_string(&event).expect("json")).expect("events");
         if let (FromShell::Query(typed), "values") = (&event, page) { values(&typed.text) }
@@ -164,6 +176,15 @@ fn main() {
             // A device that was found, one that is connected and first, and one that is gone
             ("set", "keys") => say(r#"{"set": [{"id": "buds", "title": "Earbuds", "hint": "Connected", "icon": {"name": "earbuds"}, "section": "Devices", "state": ["active"]}, {"id": "new", "title": "Speaker", "hint": "New", "icon": {"name": "speaker"}, "section": "Devices"}, {"id": "keys", "title": "Keyboard", "hint": "Paired", "icon": {"name": "keyboard"}, "section": "Devices"}, {"id": "power", "title": "Power", "hint": "On", "icon": {"name": "switch-on"}, "section": "Switches"}]}"#),
             ("set", "power") => say(r#"{"set": [{"id": "buds", "title": "Earbuds", "icon": {"name": "earbuds"}}, {"id": "scan", "title": "Scan", "icon": {"name": "switch-off"}}]}"#),
+            // Gone, and there again
+            ("goes", "docs") if !back => {
+                back = true;
+                say(r#"{"set": [{"id": "pics", "title": "~/Pictures"}]}"#);
+                thread::spawn(|| { thread::sleep(Duration::from_millis(400)); say(r#"{"set": [{"id": "docs", "title": "~/Documents"}, {"id": "pics", "title": "~/Pictures"}]}"#) });
+            }
+            ("goes", "down") => say(r#"{"set": [{"id": "docs", "title": "~/Documents"}, {"id": "pics", "title": "~/Pictures"}]}"#),
+            ("goes", "clips") => say(r#"{"remove": ["clips"]}"#),
+            ("leads", _) => { say(r#"{"view": {"id": "ask", "parent": "main", "search": "title", "placeholder": "Nothing Here…"}}"#); say(r#"{"done": {}}"#) }
             ("select", _) => say(r#"{"view": {"id": "main", "search": "title", "placeholder": "Late Rows…", "select": "first"}}"#),
             ("asks", _) => say(&r#"{"view": {"id": "main", "input": "query", "placeholder": "Ask a Question…", "busy": true, "icon": {"path": "DIR/face.png"}}}"#.replace("DIR", &dir)),
             ("longest", _) => { let mut text = long.clone(); text.push_str(&"w".repeat(400)); send(ToShell::Error(Failure { text })); }

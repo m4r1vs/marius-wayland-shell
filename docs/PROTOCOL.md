@@ -54,7 +54,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 
 - The socket can only start what is registered here. A menu with the name of a built in one replaces it.
 - `env` names the variables a menu gets from the caller. All others stay out.
-- `view` is there before the program has started. With `busy` the window opens at once, otherwise it waits up to 40 ms for the first rows.
+- `view` is there before the program has started. With `busy` the window opens at once, otherwise it waits up to 40 ms for the first rows, also if the program first sends a view with the same `id`. One that has no rows sends `done`, so the window does not wait for them.
 - A back end writes to its output and reads events from its input. When the window closes it gets `closed` and its input ends; it may still finish its work. When it ends, the window closes.
 
 ## From the back end
@@ -137,7 +137,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"view":{"id":"room:1","search":"title","other":{"id":"level","label":"Set brightness","when":"number"}}}
 ```
 
-**All rows at once.** `rows` adds at the end. `set` makes these the rows of the page, in this order and in one frame. The selection stays on its row, or next to where it was if that is gone. Typed text that was only selected because nothing else matched makes way for a row that does.
+**All rows at once.** `rows` adds at the end. `set` makes these the rows of the page, in this order and in one frame. The selection stays on its row, or next to where it was if that is gone. Typed text is only selected if nothing else matches or the user has gone there, and in the first case it makes way for a row that does match.
 
 ```json
 {"set":[{"id":"aa","title":"Headphones","hint":"Connected","state":["active"],"section":"Paired"},{"id":"bb","title":"Keyboard","section":"Paired"}]}

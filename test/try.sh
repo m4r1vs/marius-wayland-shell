@@ -21,6 +21,7 @@ printf '[Settings]\ngtk-icon-theme-name=Papirus\ngtk-interface-color-scheme=%s\n
 jq -n --arg devices "$B/menu-bluetooth-demo" --arg pages "$B/menu-pages-demo" --arg env "$W/test/env.sh" '{
   devices: {run: [$devices], view: {id: "main", placeholder: "Device or Action…", icon: {name: "bluetooth"}, busy: true, columns: 2}},
   pages: {run: [$pages], env: ["PAGES_*"]},
+  early: {run: [$pages, "early"], view: {id: "main", placeholder: "Note…"}},
   env: {run: [$env], env: ["SHELL_TEST_*"]},
   broken: {run: ["/does/not/exist"]}
 }' >"$conf/wayland-shell/menus.json"
