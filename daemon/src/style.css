@@ -75,7 +75,7 @@ stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 .quiet.selected .title { color: inherit; }
 .pin { font-size: 16px; color: var(--tertiary); }
 .selected .pin { color: inherit; }
-.row blob.spinner, .tile blob.spinner, .card blob.spinner, .picture blob.spinner, .active blob.spinner, .urgent blob.spinner { color: var(--accent); }
+.row blob.spinner, .tile blob.spinner, .card blob.spinner, .picture blob.spinner, .button blob.spinner, .answer blob.spinner, .active blob.spinner, .urgent blob.spinner { color: var(--accent); }
 .selected blob.spinner { color: var(--on-accent); }
 .title { font-size: 20px; }
 .title.long { font-size: 18px; font-weight: 500; }
@@ -106,23 +106,40 @@ stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 .card .subtitle { font-size: 15px; }
 .card.selected { border-radius: 36px; }
 
-/* Corners of the picture are 8px less round than those around it */
-.picture { background: none; }
-.picture.active { background: var(--secondary-container); }
-/* With a line around it, as its color alone can be nearly that of the active one */
-.picture.selected { background: var(--accent-container); color: var(--on-accent-container); box-shadow: inset 0 0 0 3px var(--accent); }
-.picture, .picture.selected { border-radius: 28px; }
-/* Those of the panel, which would cut off the line */
-.picture.selected.tl { border-top-left-radius: 32px; }
-.picture.selected.tr { border-top-right-radius: 32px; }
-.picture.selected.bl { border-bottom-left-radius: 32px; }
-.picture.selected.br { border-bottom-right-radius: 32px; }
-.picture .photo, .picture.selected .photo { border-radius: 20px; }
+/* Leaves, see photo.rs for their corners and the line around the selected one. The current one lies on another leaf */
+.panel.pictures { padding: 20px 20px 14px; }
+.pictures stage { border-radius: 0; }
+.picture, .picture.selected { border-radius: 54px 22px; background: none; color: var(--on-surface-variant); }
+.picture.turned, .picture.turned.selected { border-radius: 22px 54px; }
+.picture.active { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+.picture.selected { background: none; color: var(--primary); }
+.picture.selected.active { background: none; color: var(--tertiary); }
+.picture leaf { color: var(--primary); }
+.picture.active leaf { color: var(--tertiary); }
+.picture .photo, .picture.selected .photo { border-radius: 0; }
 .picture .photo.filled { background: none; }
-.picture .title { margin-top: 7px; font-size: 16px; font-weight: 500; }
-.picture .pin { margin-top: 7px; }
+.picture .title { margin-top: 5px; font-size: 17px; font-weight: 500; }
+.picture .pin { margin-top: 5px; }
 .picture .mark blob { color: transparent; }
 .picture .sign { font-size: 40px; color: var(--on-surface-variant); }
+
+/* A few large things to do. What keeps everything as it is has another color. The selected one is the cookie behind it */
+.button, .answer {
+  border-radius: 32px; background: var(--accent-container); color: var(--on-accent-container);
+  transition: border-radius var(--corners), background-color 150ms, color 150ms;
+}
+.button.active, .answer.active { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+.button.selected { background: none; color: var(--on-accent); }
+.button.selected.active { background: none; color: var(--on-tertiary); }
+.answer.selected { border-radius: 74px; background: var(--accent); color: var(--on-accent); }
+.answer.selected.active { background: var(--tertiary); color: var(--on-tertiary); }
+.button blob { color: transparent; transition: color 150ms; }
+.button.selected blob { color: var(--accent); }
+.button.selected.active blob { color: var(--tertiary); }
+.button .sign { font-size: 64px; color: inherit; }
+.answer .sign { font-size: 48px; color: inherit; }
+.button.selected.asks { background: none; box-shadow: none; color: var(--on-error-container); }
+.button.selected.asks blob { color: var(--error-container); }
 
 /* One corner is tighter, like that of its panel */
 .panel.grid { padding: 18px 20px; border-radius: 44px 44px 44px 12px; }

@@ -52,6 +52,9 @@ const PAGES: &[(&str, &str)] = &[
     ("tiles", r#"
 {"view": {"id": "main", "layout": "tiles", "columns": 4, "search": "title", "placeholder": "Headphones", "icon": {"name": "headphones"}}}
 {"rows": [{"id": "t1", "title": "Connected", "hint": "Connecting…", "icon": {"name": "connect"}, "state": ["busy"]}, {"id": "t2", "title": "Paired", "hint": "On", "icon": {"name": "link"}, "state": ["active", "pinned"]}, {"id": "t3", "title": "Rename", "icon": {"name": "edit"}, "state": ["quiet"]}, {"id": "t4", "title": "Trusted", "hint": "Off", "icon": {"name": "trusted"}}]}"#),
+    ("direct", r#"
+{"view": {"id": "device", "parent": "main", "placeholder": "A Device…"}}
+{"rows": [{"id": "on", "title": "Connect"}]}"#),
     ("danger", r#"
 {"view": {"id": "main", "layout": "tiles", "columns": 3, "search": "title", "placeholder": "Power Menu…", "icon": {"name": "shutdown"}}}
 {"rows": [{"id": "lock", "title": "Lock", "icon": {"name": "lockscreen"}, "state": ["active"]}, {"id": "off", "title": "Shut Down", "icon": {"name": "shutdown"}, "actions": [{"id": "open", "label": "Shut down", "confirm": "Shut down?", "danger": true}]}, {"id": "wake", "title": "Wake Up", "icon": {"name": "evening"}, "actions": [{"id": "open", "label": "Wake", "confirm": "Really?"}]}]}"#),
@@ -172,8 +175,11 @@ fn main() {
     for event in events() {
         writeln!(log, "{}", serde_json::to_string(&event).expect("json")).expect("events");
         if let (FromShell::Query(typed), "values") = (&event, page) { values(&typed.text) }
+        // Two pages, opened on the second one
+        if let (FromShell::Back(_), "direct") = (&event, page) { say(r#"{"view": {"id": "main", "placeholder": "All Devices…"}}"#); say(r#"{"set": [{"id": "in", "title": "A Device"}]}"#) }
         let FromShell::Pick(pick) = &event else { continue };
         match (page, pick.id.as_str()) {
+            ("direct", "in") => { say(lines.lines().nth(1).expect("a view")); say(r#"{"set": [{"id": "on", "title": "Connect"}]}"#) }
             ("query", "clear") => say(r#"{"view": {"id": "q1", "input": "query", "placeholder": "Calculate…", "query": ""}}"#),
             ("query", _) => { say(r#"{"view": {"id": "q2", "parent": "q1", "input": "query", "placeholder": "Go On…", "query": "7 * "}}"#); say(r#"{"row": {"id": "end", "title": "End"}}"#) }
             // A device that was found, one that is connected and first, and one that is gone

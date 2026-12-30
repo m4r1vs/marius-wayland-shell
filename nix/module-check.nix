@@ -76,7 +76,7 @@ in
     jq -e '. == {
       power: {lock: ["loginctl", "lock-session"], suspend: ["systemctl", "suspend"], hibernate: ["systemctl", "hibernate"],
         shutdown: ["systemctl", "poweroff"], reboot: ["systemctl", "reboot"], firmware: ["systemctl", "reboot", "--firmware-setup"], wrap: ["/bin/first"],
-        entries: [{id: "other", title: "Other System", icon: "computer", keywords: "", confirm: "Reboot?", danger: false, keepsSession: false, wrap: true, run: ["/bin/other", "now"]}]},
+        entries: [{id: "other", title: "Other System", icon: "computer", keywords: "", confirm: "Reboot?", keepsSession: false, wrap: true, run: ["/bin/other", "now"]}]},
       ssh: {terminal: ["xdg-terminal-exec"], remote: null, plainHosts: ["example"], configFile: null}}' $files/wayland-shell/settings.json
     [ ! -e ${without.activationPackage}/home-files/.config/wayland-shell ]
     unit=$files/systemd/user/wayland-shell.service

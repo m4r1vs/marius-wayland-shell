@@ -4,7 +4,7 @@ part() {
   local calls=/tmp/sbx/calls dir=/tmp/sbx/ssh out=$W/sandbox/run/$box/rt/ssh i
   mkdir -p "$out"; ok "ssh: is a fake, and there is no configuration" "$(in_box 'readlink -f "$(command -v ssh)"; ls -d ~/.ssh 2>/dev/null')" "$FAKE/ssh"
   [ "$bad" = 0 ] || return
-  opens() { [ -z "$(state menu)" ] || combo esc; in_box "rm -f $calls"; in_box '$1 menu ssh'; sleep "${1:-0.7}"; }
+  opens() { shut; in_box "rm -f $calls"; in_box '$1 menu ssh'; sleep "${1:-0.7}"; }
   ran() { in_box "cat $calls 2>/dev/null" | jq -r '.[1:] | join("|")' | paste -sd,; }
   # Only its own part: the commands of the power menu stay the fakes that try.sh has written
   settings() { jq --arg fake "$FAKE/record" --arg config "$dir/$1" '.ssh = ({terminal: [$fake, "--title=ssh {host}", "-e"], remote: "exec \"$SHELL\" -l", plainHosts: ["windows", "windows.local"]} + (if $config == "/tmp/sbx/ssh/" then {} else {configFile: $config} end))' "$CONF/settings.json" >"$CONF/new"; mv "$CONF/new" "$CONF/settings.json"; }
@@ -49,7 +49,7 @@ HOSTS
   opens; key pte; shot ssh-letters; combo enter 0.6; ok "ssh: letters of a name are no host" "$(ran)$(state menu)" ssh
   # Enter before the rows for the text are there
   for text in pi.local nas; do
-    [ -z "$(state menu)" ] || combo esc; in_box "rm -f $calls"; in_box '$1 menu ssh; sleep 0.5; wtype '"$text"' -k Return'; sleep 0.6; ok "ssh: $text and Enter at once" "$(ran | cut -d'|' -f1)" "--title=ssh $text"
+    shut; in_box "rm -f $calls"; in_box '$1 menu ssh; sleep 0.5; wtype '"$text"' -k Return'; sleep 0.6; ok "ssh: $text and Enter at once" "$(ran | cut -d'|' -f1)" "--title=ssh $text"
   done
   opens; in_box 'wtype pte -k Return'; sleep 0.6; ok "ssh: also if there is no such host" "$(ran)$(state menu)" ssh
   settings config

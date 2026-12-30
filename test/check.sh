@@ -10,11 +10,11 @@
 W=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); S=$W/sandbox/sandbox.sh; B=$W/target/release/wayland-shell; export BOX=${BOX:-check${MODE:+-$MODE}}
 [ -n "${WAYLAND_SHELL_EMOJI:-}" ] || exec nix develop "$W" -c "$0" "$@"
 if [ "${1:-}" != --in ]; then
-  parts=("$@"); [ $# -gt 0 ] || mapfile -t parts < <(printf '%s\n' programs shell grid clipboard launcher plugins; grep -l '^part() {' "$W"/test/*.sh | sed 's|.*/||; s/\.sh$//' | grep -vx check)
+  parts=("$@"); [ $# -gt 0 ] || mapfile -t parts < <(printf '%s\n' programs shell grid clipboard launcher plugins pages rows; grep -l '^part() {' "$W"/test/*.sh | sed 's|.*/||; s/\.sh$//' | grep -vx check)
   (cd "$W" && cargo build --release) || exit
   "$S" list >/dev/null; jobs=(); logs=$(mktemp -d)
   for part in "${parts[@]}"; do
-    ("$W/test/restart.sh" "$BOX-$part" && "$0" --in "$part"; code=$?; NAME=$BOX-$part "$W/test/try.sh" stop >/dev/null; exit $code) >"$logs/$part" 2>&1 & jobs+=($!)
+    ("$W/test/restart.sh" "$BOX-$part" && "$0" --in "$part"; code=$?; echo "($part took ${SECONDS}s)"; NAME=$BOX-$part "$W/test/try.sh" stop >/dev/null; exit $code) >"$logs/$part" 2>&1 & jobs+=($!)
   done
   bad=0; for job in "${jobs[@]}"; do wait "$job" || bad=1; done
   cat "$logs"/*; rm -r "$logs"; exit $bad
@@ -29,6 +29,8 @@ bg() { in_box "rm -f /tmp/sbx/code"; in_box "($1) >/tmp/sbx/out 2>/tmp/sbx/err; 
 out() { in_box "for i in {1..60}; do [ -e /tmp/sbx/code ] && break; sleep 0.05; done; cat /tmp/sbx/out"; }; code() { in_box 'cat /tmp/sbx/code'; }
 # 0 if two pictures are the same
 same() { "$S" diff "$SHOTS/$1.png" "$SHOTS/$2.png" 0.1 >/dev/null; echo $?; }
+# Esc until it is closed, as it can be on a page that has one before it
+shut() { local _; for _ in 1 2 3 4; do [ -n "$(state menu)" ] || return 0; combo esc; done; }
 state() { in_box '$1 get' | jq -r ".states.$1"; }
 # A terminal that writes down the line it gets
 typed() { in_box "rm -f /tmp/sbx/typed"; in_box "foot sh -c 'stty -echo; read -r line; printf %s \"\$line\" >/tmp/sbx/typed; sleep 1' >/dev/null 2>&1 & sleep 0.6; \$1 menu $1"; sleep 0.6; }
@@ -54,7 +56,7 @@ shell() {
     grep -q 'pub const READY: bool = true' "$W/daemon/src/menus/$menu.rs" || ok "$menu is not offered before it is ready" "$(in_box "\$1 menu $menu 2>&1; echo \$?" | paste -sd' ')" "wayland-shell: there is no menu $menu 2"
   done
   in_box '$1 menu nothing 2>/tmp/sbx/err; echo $? >/tmp/sbx/code'; ok "a menu that does not exist" "$(code)" 2
-  in_box 'for i in {1..24}; do $1 menu clipboard; sleep 0.0$((i % 10)); done; $1 get >/dev/null'; ok "survives being opened again and again" "$?" 0; sleep 0.3; [ -z "$(state menu)" ] || combo esc
+  in_box 'for i in {1..24}; do $1 menu clipboard; sleep 0.0$((i % 10)); done; $1 get >/dev/null'; ok "survives being opened again and again" "$?" 0; sleep 0.3; shut
   in_box '$1 menu broken'; sleep 0.4; shot broken; combo esc
   bg '$1 run '"$W/test/dies.sh"; ok "(its window was open)" "$(in_box 'ls /tmp/sbx/code 2>&1 | grep -c cannot')" 1; sleep 1.2; ok "a back end that is killed closes its window" "$(state menu)" ""
   bg 'echo first | $1 pick'; in_box '$1 menu search'; sleep 0.3; ok "another menu replaces an open one" "$(out)$(code)" 1; ok "and is open" "$(state menu)" search
@@ -88,12 +90,13 @@ clipboard() {
   in_box '$1 menu search'; sleep 0.5; shot search; combo down; combo down 0.4; shot search-moved; combo esc
   in_box '$1 menu devices'; sleep 0.8; shot devices; combo esc
 }
-# What a plugin can send, with the pages of demo/src/bin/menu-pages-demo.rs, which write down what they get
-plugins() {
+# What a plugin can send, with the pages of demo/src/bin/menu-pages-demo.rs, which write down what they get. In three
+# parts, as they take the longest
+plugins_ready() {
   local d=$W/sandbox/run/$box/rt/pictures i; mkdir -p "$d"
   for i in {1..11}; do magick -size 688x388 "plasma:hsl($((i * 33)),50%,45%)-hsl($((i * 33 + 60)),60%,75%)" "$d/wall-$i.jpg"; done
   magick -size 256x256 xc:none -fill '#d9774b' -draw 'circle 128,140 128,30' -fill white -draw 'circle 95,120 95,102 circle 160,120 160,102' "$d/face.png"
-  page() { [ -z "$(state menu)" ] || combo esc; in_box '$1 menu pages '"$1"; sleep "${2:-0.5}"; }
+  page() { shut; in_box '$1 menu pages '"$1"; sleep "${2:-0.5}"; }
   # All that was picked since the page was opened, as `ID ACTION TEXT`
   picked() { in_box 'cat /tmp/sbx/events' | jq -r '.pick // empty | "\(.id // "-") \(.action) \(.query // "")" | rtrimstr(" ")' | paste -sd,; }
   told() { in_box 'cat /tmp/sbx/events' | jq -r ".$1 // empty | \"\(.view) \(.text // \"\")\"" | paste -sd,; }
@@ -102,6 +105,9 @@ plugins() {
   begins() { magick "$SHOTS/$1.png" -shave 60x60 +repage -fuzz 1% -trim -format '%X%Y' info:; }
   height() { magick "$SHOTS/$1.png" -shave 60x60 +repage -fuzz 1% -trim -format '%h' info:; }
 
+}
+plugins() {
+  plugins_ready
   page search; key 300; combo enter; ok "search title: a hint is not found" "$(picked)" ""; key -k BackSpace -k BackSpace -k BackSpace; key red; combo enter; ok "search title: keywords are" "$(picked)" "warm open red"
   page query; key 7; ok "query: the text is there, and only what is typed is told" "$(told query)" "q1 42 7"; combo enter; key 1; ok "query: an empty one clears the field" "$(told query)" "q1 42 7,q1 1"
   combo down; combo enter; key 3; ok "query: on a new page" "$(told query)" "q1 42 7,q1 1,q2 7 * 3"
@@ -130,13 +136,23 @@ plugins() {
   page sections; shot sections; combo down; combo right; combo right; combo up; combo enter; ok "sections: up and down between lines that are not full" "$(picked)" "s2 open"
   page sections; key l; shot sections-typed; combo enter; ok "sections: none while searching" "$(picked)" "l1 open l"
   page pictures 0.2; shot pictures-first; sleep 0.8; shot pictures; combo down; combo down; combo down 0.5; shot pictures-scrolled; combo enter; ok "pictures: three rows down" "$(picked)" "wall-8.jpg open"
-  page states; key qqq; sleep 0.8; shot no-match; page alone; sleep 0.4; shot alone; ok "nothing matches: only the field is left" "$(height no-match)" "$(height alone)"; ok "(which is higher with rows)" "$(($(height hint) > $(height alone)))" 1
-  page states; shot states; page tiles; shot tiles; page icons; shot icons
+}
+pages() {
+  plugins_ready
+  page states; shot states; key qqq; sleep 0.8; shot no-match; page alone; sleep 0.4; shot alone; ok "nothing matches: only the field is left" "$(height no-match)" "$(height alone)"; ok "(which is higher with rows)" "$(($(height states) > $(height alone)))" 1
+  page tiles; shot tiles; page icons; shot icons
   page keys; key caf; shot keys-none; page notes; key works; shot notes-one; ok "keys: no line for them if no row that is left has one" "$(height keys-none)" "$(height notes-one)"
   page danger; combo right; combo enter; shot danger; ok "danger: Enter asks first" "$(picked)" ""; combo left; combo right; combo enter; ok "danger: moving away takes it back" "$(picked)" ""; combo enter; ok "danger: the second time it runs" "$(picked)" "off open"
   page danger; combo right; combo right; combo enter; shot confirm-plain; combo enter; ok "confirm: without danger" "$(picked)" "wake open"
   page danger; combo right; "$S" combo "$box" enter 1200 >/dev/null; sleep 0.2; ok "a key that is held does not answer its own question" "$(picked)" ""; combo enter; ok "(which was asked)" "$(picked)" "off open"
   page danger; "$S" ptr "$box" move 950 400 >/dev/null; "$S" ptr "$box" move 960 402 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "danger: a click asks" "$(picked)" ""; "$S" ptr "$box" move 962 402 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "danger: the second one runs" "$(picked)" "off open"; "$S" ptr "$box" move 5 5 >/dev/null
+  # Esc is one step back
+  page danger; shot esc-before; combo right; combo enter; combo esc; ok "Esc takes a question back" "$(picked)$(state menu)" pages; combo enter; ok "Esc: which is then asked again" "$(picked)$(state menu)" pages; combo esc; combo esc; ok "Esc: the next one closes" "$(state menu)" ""
+  page query; combo down; combo enter; combo esc; ok "Esc goes back a page, whatever is typed" "$(told back)" "q2 "; ok "Esc: and the window stays" "$(state menu)" pages; combo esc; ok "Esc: a back end that does not go back holds up nobody" "$(state menu)" ""
+  page query; combo down; combo enter; "$S" combo "$box" esc 1500 >/dev/null; sleep 0.2; ok "Esc that is held is one step" "$(told back)$(state menu)" "q2 pages"; combo esc
+  page text; combo esc; ok "Esc closes a page that was opened directly" "$(told back)$(state menu)" ""
+  page direct; combo esc; ok "Esc: also one with rows" "$(told back)$(state menu)" ""; page direct; key -k BackSpace; combo enter; combo esc; ok "Esc: but it goes back if the user came to it from the page before" "$(told back)$(state menu)" "device ,device pages"; combo esc; ok "Esc: and closes there" "$(state menu)" ""
+  page direct; key -k BackSpace; combo enter; in_box '$1 menu pages cards'; sleep 0.5; in_box '$1 menu pages direct'; sleep 0.5; combo esc; ok "Esc: nothing is left of the last time" "$(told back)$(state menu)" ""
   page keys; shot keys; combo alt+f; shot keys-asks; ok "keys: asks first" "$(picked)" ""; combo alt+d; ok "keys: another one runs at once" "$(picked)" "home off"
   page keys; combo alt+f; combo alt+f; ok "keys: the second time it runs" "$(picked)" "home forget"
   page leaves 1.6; shot leaves; page leaves; combo alt+f; shot leaves-asks; sleep 1.2; shot leaves-gone; ok "a question goes with its row" "$(same leaves leaves-gone)" 0; ok "(it was asked)" "$(same leaves-asks leaves-gone)" 1
@@ -150,6 +166,9 @@ plugins() {
   page folders; shot folders; combo down; combo down; combo down; combo down 0.5; shot folders-scrolled; combo enter; ok "tiles with two lines: four rows down" "$(picked)" "f17 open"
   page tiles; shot tiles-one; page "tiles two"; shot tiles-two; ok "tiles with two lines: as high as those with one" "$(height tiles-two)" "$(height tiles-one)"; ok "and as wide" "$(width tiles-two)" "$(width tiles-one)"
   page asks; shot asks; combo enter; sleep 0.3; shot asks-busy; for i in asks asks-busy; do magick "$SHOTS/$i.png" -crop 600x120+1045+350 +repage "$SHOTS/$i-text.png"; done; ok "busy: the text beside a picture stays where it is" "$(same asks-text asks-busy-text)" 0
+}
+rows() {
+  plugins_ready
   page late 0.3; key hello; sleep 0.9; ok "input query: what was typed before is told" "$(told query)" "ask hello"
   page secret 0.3; key half; sleep 1.3; combo enter; ok "secret: half of one does not come back with its page" "$(told submit)" "password "
   page found 0.3; key doc; sleep 1; combo enter; ok "other always: a row that comes later is better" "$(picked)" "docs open doc"
@@ -157,8 +176,8 @@ plugins() {
   page goes; key do; combo down; combo enter; combo enter; ok "other always: the text does not take the place of a row that goes" "$(picked)" "down open do,docs open do"
   page goes; key "~/"; combo up; combo up; combo enter; combo enter; ok "other always: nor of one that is removed" "$(picked)" "clips open ~/,down open ~/"
   page goes; key doc; combo down; combo enter; ok "other always: it is taken if the user has gone there" "$(picked)" "- path doc"
-  page alone; sleep 0.4; shot alone; page leads; shot leads; combo enter 0.6; shot led; ok "a page without rows after one with some: only the field is left" "$(height led)" "$(height alone)"; ok "(which was higher)" "$(($(height leads) > $(height led)))" 1
-  [ -z "$(state menu)" ] || combo esc; in_box '$1 menu early'; sleep 0.5; ok "a registered view waits for the first rows" "$(in_box '$1 stats' | awk '{print ($4 >= 20)}')" 1; shot early; combo esc
+  page alone; sleep 0.4; shot leads-alone; page leads; shot leads; combo enter 0.6; shot led; ok "a page without rows after one with some: only the field is left" "$(height led)" "$(height leads-alone)"; ok "(which was higher)" "$(($(height leads) > $(height led)))" 1
+  shut; in_box '$1 menu early'; sleep 0.5; ok "a registered view waits for the first rows" "$(in_box '$1 stats' | awk '{print ($4 >= 20)}')" 1; shot early; combo esc
   page search; key wmr; combo enter; ok "search title: letters of a title are no match" "$(picked)" ""; page order; key hall; combo enter; ok "sort none: nor is a row above the one that was meant" "$(picked)" "hall open hall"
   page cards; key bd; combo left; key e; combo enter; ok "left moves the cursor in a text" "$(picked)" "r3 open bed"
   page cards; key oo; combo right; combo left; combo enter; ok "left moves the selection back that right has moved" "$(picked)" "r3 open oo"

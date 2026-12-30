@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, env, io::{self, BufRead, Write}, os::unix::net:
 
 pub const VERSION: u32 = 1;
 /// What this version of the shell can show, for `opened`
-pub const FEATURES: [&str; 18] = ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note"];
+pub const FEATURES: [&str; 19] = ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons"];
 /// A longer line ends the connection
 pub const MAX_LINE: usize = 1 << 20;
 
@@ -34,7 +34,7 @@ macro_rules! word { ($($(#[$meta:meta])* $name:ident { $first:ident $(, $rest:id
 fn is_default<T: Default + PartialEq>(value: &T) -> bool { *value == T::default() }
 
 word! {
-    Layout { List, Grid, Tiles, Text, Prompt }
+    Layout { List, Grid, Tiles, Buttons, Text, Prompt }
     Input { Filter, Query, Text, Secret, None }
     Sort { Match, None }
     Accent { Primary, Secondary, Tertiary, Off }

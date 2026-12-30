@@ -69,8 +69,8 @@ in {
         default = [];
         description = ''
           More rows for the power menu, after the others. One with the `id` of a row that is there (`shutdown`, `reboot`,
-          `suspend`, `hibernate`, `lockscreen`, `bios`) takes its place. It keeps the icon of that row, that it asks first,
-          `danger` and `wrap`, unless it says something else.
+          `suspend`, `hibernate`, `lockscreen`, `bios`) takes its place. It keeps the icon of that row, that it asks first
+          and `wrap`, unless it says something else.
         '';
         example = lib.literalExpression ''[{id = "exit"; title = "Log out"; icon = "close"; run = ["hyprctl" "dispatch" "exit"];}]'';
         type = types.listOf (types.submodule {
@@ -89,9 +89,8 @@ in {
             confirm = mkOption {
               type = types.nullOr types.str;
               default = null;
-              description = "Asked before it runs. `\"\"` is no question, also in the place of a row that has one.";
+              description = "Asked on a page of its own before it runs. `\"\"` is no question, also in the place of a row that has one.";
             };
-            danger = mkEnableOption "the colors of an error for the question";
             keepsSession = mkEnableOption "the look of rows that do not end the session";
             wrap = mkEnableOption "`power.wrap` before the program";
             run = mkOption {

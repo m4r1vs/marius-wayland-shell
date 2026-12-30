@@ -1,5 +1,5 @@
 //! The window of all menus. It exists once and shows what the current session sends.
-use crate::{blob::{Blob, Shape}, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, Cell as RowCell, Images, Kind, Look, HEIGHT, glyph}, server::{self, Given}, spring::*, stage::{Rect, Stage}};
+use crate::{blob::{Blob, Shape}, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, BUTTON, Cell as RowCell, HEIGHT, INSIDE, Images, Kind, Look, glyph}, server::{self, Given}, spring::*, stage::{Rect, Stage}};
 use async_channel::Sender;
 use gtk4::{gdk, gio, glib, graphene, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer as Shell, LayerShell};
@@ -25,7 +25,13 @@ const CELL: f64 = 76.0;
 const TILE: f64 = 178.0;
 const CARD: f64 = 124.0;
 /// The title below the picture of a tile, with the space around both
-const CAPTION: f64 = 46.0;
+const CAPTION: f64 = 44.0;
+/// Around all pictures, and between two of them or two buttons
+const FRAME: f64 = 20.0;
+const WIDE_GAP: f64 = 8.0;
+/// The window with two answers, and the field above pictures
+const NARROW: i32 = 640;
+const ANSWER: f64 = 148.0;
 /// The heading of a section, and what is between two of them
 const HEAD: f64 = 32.0;
 const APART: f64 = 8.0;
@@ -101,6 +107,11 @@ struct Model {
     /// What is still there is from another session
     fresh: bool,
     confirm: Option<(String, Action)>,
+    /// The page that the menu has opened with, before the user did anything. There Esc closes the window
+    entry: String,
+    acted: bool,
+    /// The page whose back end was told to go back. If it does not, Esc closes the window as well
+    left: Option<String>,
     error: Option<String>,
     note: Option<(String, glib::SourceId)>,
     motion: Motion,
@@ -241,7 +252,7 @@ impl Picker {
         let still = |kind| Spring::new(0.0, kind);
         let model = Model {
             session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, error: None, note: None,
+            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, entry: String::new(), acted: false, left: None, error: None, note: None,
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, pointer: None, asked: 0, frames: vec![],
         };
@@ -272,7 +283,7 @@ impl Picker {
         this.content.add_controller(click);
         let wheel = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
         wheel.connect_scroll(glib::clone!(#[weak] this, #[upgrade_or] glib::Propagation::Proceed, move |wheel, _, dy| {
-            let step = if wheel.unit() == gdk::ScrollUnit::Wheel { this.model.borrow().row() + GAP } else { 1.0 };
+            let step = if wheel.unit() == gdk::ScrollUnit::Wheel { let m = this.model.borrow(); m.row() + m.gap() } else { 1.0 };
             { let mut m = this.model.borrow_mut(); let end = m.end(); m.wheel = true; m.motion.scroll.target = (m.motion.scroll.target + dy * step).clamp(0.0, end); }
             this.moving();
             glib::Propagation::Stop
@@ -328,6 +339,7 @@ impl Picker {
             m.session = Session { id, name: name.clone(), given, to: Some(to.clone()), done: false };
             m.pages.clear();
             m.fresh = true;
+            (m.acted, m.left) = (false, None);
             m.frames.clear();
             m.asked = asked;
             m.pointer = None;
@@ -417,6 +429,8 @@ impl Picker {
                 let left = m.view.id.clone();
                 if !std::mem::take(&mut m.fresh) { m.pages.insert(left, old); }
                 m.empty();
+                m.left = None;
+                if !m.acted { m.entry.clone_from(&view.id) }
                 m.marked.clear();
                 m.error = None;
                 let saved = m.pages.remove(&view.id).unwrap_or_default();
@@ -547,7 +561,7 @@ impl Picker {
         if again && (own.is_some() || matches!(key, Key::Return | Key::KP_Enter)) { return true }
         if let Some(action) = own { self.act(action); return true }
         match key {
-            Key::Escape => self.close(Reason::Cancelled),
+            Key::Escape => self.leave(again),
             Key::Return | Key::KP_Enter if ctrl && { let m = self.model.borrow(); m.offered && m.view.other.as_ref().is_some_and(|o| o.when == When::Always) } => self.run(0, true),
             Key::Return | Key::KP_Enter => self.enter(),
             Key::Down => self.step(columns),
@@ -580,11 +594,29 @@ impl Picker {
                 // Held until the text was gone, which is not meant for the page
                 if again { return true }
                 let view = { let m = self.model.borrow(); m.view.parent.is_some().then(|| m.view.id.clone()) };
-                match view { Some(view) => self.tell(FromShell::Back(Back { view })), None => return false }
+                match view { Some(view) => self.back(view), None => return false }
             }
             _ => return false,
         }
         true
+    }
+
+    /// One step back for each key press: a question, then the page, and from the one that the menu has opened with out of the
+    /// window. A back end that does not go back holds up nobody, the next time closes it
+    fn leave(self: &Rc<Self>, again: bool) {
+        if again { return }
+        if self.model.borrow_mut().confirm.take().is_some() { return self.refresh() }
+        let page = { let m = self.model.borrow(); (m.view.parent.is_some() && m.view.id != m.entry && m.left.as_ref() != Some(&m.view.id)).then(|| m.view.id.clone()) };
+        match page { Some(view) => self.back(view), None => self.close(Reason::Cancelled) }
+    }
+    fn back(&self, view: String) {
+        {
+            let mut m = self.model.borrow_mut();
+            // From now on the user comes from somewhere, also on the first page
+            if m.entry == view { m.entry.clear() }
+            (m.acted, m.left) = (true, Some(view.clone()));
+        }
+        self.tell(FromShell::Back(Back { view }));
     }
 
     fn enter(self: &Rc<Self>) {
@@ -594,6 +626,7 @@ impl Picker {
         if input == Input::Secret { self.model.borrow_mut().changing = true; self.text.set_text(""); self.model.borrow_mut().changing = false }
         // A new try, so what went wrong before is over
         if self.model.borrow_mut().error.take().is_some() { self.refresh() }
+        self.model.borrow_mut().acted = true;
         self.tell(FromShell::Submit(Text { view, text }));
     }
 
@@ -623,7 +656,7 @@ impl Picker {
             }
         };
         self.refresh();
-        if let Some(pick) = pick { self.tell(FromShell::Pick(pick)) }
+        if let Some(pick) = pick { self.model.borrow_mut().acted = true; self.tell(FromShell::Pick(pick)) }
     }
 
     fn step(self: &Rc<Self>, by: i64) {
@@ -663,7 +696,7 @@ impl Picker {
         let to = {
             let m = self.model.borrow();
             let Some(at) = m.position() else { return };
-            let (from, page) = (m.places[at], m.tall() + GAP - 1.0);
+            let (from, page) = (m.places[at], m.tall() + m.gap() - 1.0);
             if down { m.places.iter().position(|r| r.x == from.x && r.y >= from.y + page).unwrap_or(m.places.len() - 1) }
             else { m.places.iter().rposition(|r| r.x == from.x && r.y <= from.y - page).unwrap_or(0) }
         };
@@ -743,7 +776,10 @@ impl Picker {
         for (class, on) in [("secondary", v.accent == Accent::Secondary), ("tertiary", v.accent == Accent::Tertiary), ("off", v.accent == Accent::Off)] {
             for w in [self.search.upcast_ref::<gtk4::Widget>(), self.panel.upcast_ref()] { if on { w.add_css_class(class) } else { w.remove_css_class(class) } }
         }
-        if m.grid() { self.panel.add_css_class("grid") } else { self.panel.remove_css_class("grid") }
+        for (class, on) in [("grid", m.grid()), ("pictures", m.pictures)] { if on { self.panel.add_css_class(class) } else { self.panel.remove_css_class(class) } }
+        // Above pictures it stays as wide as elsewhere
+        self.search.set_halign(if m.pictures { gtk4::Align::Center } else { gtk4::Align::Fill });
+        self.search.set_width_request(if m.pictures { NARROW.min(m.wide().0) } else { -1 });
         let asked = m.confirm.as_ref().map(|(_, action)| action);
         let confirm = asked.and_then(|action| action.confirm.clone());
         self.status.set_css_classes(match asked { Some(action) if action.danger => &["status", "confirm", "danger"], Some(_) => &["status", "confirm"], None => &["status"] });
@@ -964,6 +1000,7 @@ impl Picker {
             cell.at = at;
             if fresh || cell.version != item.version { cell.version = item.version; cell.bind(&item.row, Look { marked: m.marked.contains(id), ..look }, &self.images) }
             if fresh || cell.root.has_css_class("selected") != on { cell.select(on, !fresh && !m.still) }
+            cell.turned(p % 2 == 1);
             for (class, on) in CORNERS.map(|(class, bit)| (class, m.corners[p] & bit != 0)).into_iter().chain([("asks", on && danger)]) {
                 if cell.root.has_css_class(class) != on { if on { cell.root.add_css_class(class) } else { cell.root.remove_css_class(class) } }
             }
@@ -1034,7 +1071,7 @@ fn is_key(name: &str, key: gdk::Key, mods: gdk::ModifierType) -> bool {
 fn typed_action(other: &Other) -> Action { Action { confirm: other.confirm.clone(), danger: other.danger, ..Action::new(&other.id, &other.label) } }
 
 impl Model {
-    fn columns(&self) -> usize { match self.view.layout { Layout::Grid if self.view.columns == 0 => 10, _ if self.view.columns > 0 => self.view.columns.into(), _ => 1 } }
+    fn columns(&self) -> usize { match self.view.layout { Layout::Grid if self.view.columns == 0 => 10, Layout::Buttons if self.view.columns == 0 => 3, _ if self.view.columns > 0 => self.view.columns.into(), _ => 1 } }
 
     fn put(&mut self, row: Row) {
         self.version += 1;
@@ -1118,12 +1155,13 @@ impl Model {
             Layout::Tiles if self.pictures => Kind::Picture,
             Layout::Tiles if self.items[item].row.value.is_some() => Kind::Card,
             Layout::Tiles => Kind::Tile,
+            Layout::Buttons => if self.columns() > 2 { Kind::Button } else { Kind::Answer },
             Layout::Grid => Kind::Grid,
             _ => Kind::Row,
         }
     }
     /// The size of the picture of a tile
-    fn picture(&self) -> (i32, i32) { let w = self.cell_width() - 2.0 * AROUND as f64; (w as i32, (w * 9.0 / 16.0).round() as i32) }
+    fn picture(&self) -> (i32, i32) { let w = self.cell_width() - 2.0 * INSIDE as f64; (w as i32, (w * 9.0 / 16.0).round() as i32) }
     fn reindex(&mut self) { self.index = self.items.iter().enumerate().map(|(i, item)| (item.row.id.clone(), i)).collect() }
 
     fn actions(&self) -> Vec<Action> {
@@ -1156,11 +1194,13 @@ impl Model {
         self.shown[at..].iter().find_map(id).or_else(|| self.shown[..at].iter().rev().find_map(id))
     }
 
-    fn cell_width(&self) -> f64 { let c = self.columns() as f64; ((self.width - GAP * (c - 1.0)) / c).floor() }
+    fn cell_width(&self) -> f64 { let c = self.columns() as f64; ((self.width - self.gap() * (c - 1.0)) / c).floor() }
+    /// Between two rows
+    fn gap(&self) -> f64 { if self.pictures || self.view.layout == Layout::Buttons { WIDE_GAP } else { GAP } }
     fn text_width(&self, item: usize) -> f64 { self.cell_width() - 56.0 - if self.items[item].row.icon.is_some() { 72.0 } else { 0.0 } }
 
     fn lay_out(&mut self) {
-        let (columns, w) = (self.columns(), self.cell_width());
+        let (columns, w, gap) = (self.columns(), self.cell_width(), self.gap());
         let lines = self.view.lines;
         let (mut y, all) = (0.0, self.shown.len());
         let (mut places, mut corners, mut heads) = (Vec::with_capacity(all), vec![0; all], vec![]);
@@ -1176,7 +1216,7 @@ impl Model {
             if first {
                 if p > 0 { y += APART }
                 if let Some(text) = here {
-                    let x = match self.view.layout { Layout::Tiles | Layout::Grid => 16.0, _ if self.items[self.shown[p]].row.icon.is_some() => 82.0, _ => 28.0 };
+                    let x = match self.view.layout { Layout::Tiles | Layout::Buttons | Layout::Grid => 16.0, _ if self.items[self.shown[p]].row.icon.is_some() => 82.0, _ => 28.0 };
                     heads.push((text.to_string(), Rect { x, y, w: self.width - x, h: HEAD }));
                     y += HEAD;
                 }
@@ -1193,6 +1233,8 @@ impl Model {
                     item.height = match kind {
                         Kind::Tile => TILE,
                         Kind::Card => CARD,
+                        Kind::Button => BUTTON,
+                        Kind::Answer => ANSWER,
                         Kind::Picture => picture,
                         Kind::Grid => CELL,
                         _ if item.row.image.is_some() => (HEIGHT + 2 * AROUND) as f64,
@@ -1205,8 +1247,8 @@ impl Model {
                 }
                 h = h.max(item.height);
             }
-            for n in 0..end - p { places.push(Rect { x: n as f64 * (w + GAP), y, w, h }) }
-            y += h + GAP;
+            for n in 0..end - p { places.push(Rect { x: n as f64 * (w + gap), y, w, h }) }
+            y += h + gap;
             p = end;
         }
         (self.places, self.corners, self.heads) = (places, corners, heads);
@@ -1218,14 +1260,22 @@ impl Model {
         let most = self.monitor.0 - 2 * EDGE;
         if self.grid() { return (836, 796.0) }
         let w = if self.view.width == Width::Wide { WIDEST } else if self.view.lines > 1 && self.view.layout != Layout::Tiles { WIDE } else { 760 }.min(most);
-        (w, w as f64 - 2.0 * PAD)
+        let w = match (self.view.layout, self.columns() as i32) {
+            (Layout::Buttons, ..=2) => NARROW.min(most),
+            // As wide as they are
+            (Layout::Buttons, n) => (n * BUTTON as i32 + (n - 1) * WIDE_GAP as i32 + 2 * PAD as i32).min(most),
+            _ => w,
+        };
+        (w, w as f64 - 2.0 * if self.pictures { FRAME } else { PAD })
     }
-    fn row(&self) -> f64 { if self.grid() { CELL } else if self.pictures { self.picture().1 as f64 + CAPTION } else { ROW } }
+    fn row(&self) -> f64 { if self.view.layout == Layout::Buttons { if self.columns() > 2 { BUTTON } else { ANSWER } } else if self.grid() { CELL } else if self.pictures { self.picture().1 as f64 + CAPTION } else { ROW } }
     /// The rows that are visible at once. Those with a fixed height are never cut
     fn tall(&self) -> f64 {
-        let (row, whole) = (self.row() + GAP, |room: f64| ((room + GAP) / (self.row() + GAP)).floor());
+        let gap = self.gap();
+        let (row, whole) = (self.row() + gap, |room: f64| ((room + gap) / (self.row() + gap)).floor());
         match self.view.layout {
-            _ if self.pictures => whole((self.monitor.1 as f64 * 0.7).min(self.room)).clamp(1.0, 3.0) * row - GAP,
+            _ if self.pictures => whole((self.monitor.1 as f64 * 0.7).min(self.room)).clamp(1.0, 3.0) * row - gap,
+            Layout::Buttons => whole(self.room).clamp(1.0, 3.0) * row - gap,
             Layout::Grid => whole(self.room).clamp(1.0, ROWS) * row - GAP,
             // As much as of a list, but no half tiles. With headings between them they do not fit that way
             Layout::Tiles if self.heads.is_empty() => {
@@ -1243,7 +1293,7 @@ impl Model {
         let Some(r) = self.position().and_then(|p| self.places.get(p)).copied() else { return };
         let tall = self.tall();
         // A grid and tiles only ever show whole rows
-        let near = if self.grid() || self.pictures || self.view.layout == Layout::Tiles && self.heads.is_empty() { 0.0 } else { 40.0f64.min((tall - r.h).max(0.0) / 2.0) };
+        let near = if self.grid() || self.pictures || self.view.layout == Layout::Buttons || self.view.layout == Layout::Tiles && self.heads.is_empty() { 0.0 } else { 40.0f64.min((tall - r.h).max(0.0) / 2.0) };
         self.motion.scroll.target = self.motion.scroll.target.max(r.y + r.h + near - tall).min((r.y - near).max(0.0)).clamp(0.0, end);
     }
 }
@@ -1257,7 +1307,7 @@ mod tests {
         let still = || Spring::new(0.0, EFFECTS);
         let mut m = Model {
             session: Session::default(), view: View { input: Input::Query, ..Default::default() }, items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: (0, 0), room: 0.0, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, error: None, note: None,
+            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: (0, 0), room: 0.0, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, entry: String::new(), acted: false, left: None, error: None, note: None,
             motion: Motion { fade: still(), height: still(), scroll: still(), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, pointer: None, asked: 0, frames: vec![],
         };

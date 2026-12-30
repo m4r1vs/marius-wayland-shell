@@ -47,7 +47,7 @@ mod imp {
             let widget = self.obj();
             let [size, depth, turn] = self.springs.get().map(|s| s.value);
             let (cx, cy) = (widget.width() as f64 / 2.0, widget.height() as f64 / 2.0);
-            let (lobes, steps) = (self.lobes.get() as f64, 120);
+            let (lobes, steps) = (self.lobes.get() as f64, if size > 100.0 { 360 } else { 120 });
             let path = gsk::PathBuilder::new();
             for i in 0..steps {
                 let a = TAU * i as f64 / steps as f64;

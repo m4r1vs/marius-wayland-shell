@@ -34,15 +34,15 @@ impl Default for Settings {
 /// One tile, and all there is to know about it
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
-struct Entry { id: String, title: String, icon: Option<String>, keywords: Option<String>, /** The question before it runs */ confirm: Option<String>, danger: bool, /** Everything is still there afterwards */ keeps_session: bool, wrap: bool, run: Vec<String> }
+struct Entry { id: String, title: String, icon: Option<String>, keywords: Option<String>, /** The question before it runs */ confirm: Option<String>, /** Everything is still there afterwards */ keeps_session: bool, wrap: bool, run: Vec<String> }
 
 /// All that can be offered, in their order, with the commands as they are run
 fn entries(settings: &serde_json::Value) -> Result<Vec<Entry>, String> {
     // A list would be taken as a value for each key, and an empty one would be all defaults
     if !settings.is_null() && !settings.is_object() { return Err("they are no object".into()) }
     let Settings { lock, suspend, hibernate, shutdown, reboot, firmware, wrap, entries } = if settings.is_null() { Settings::default() } else { Settings::deserialize(settings).map_err(|error| error.to_string())? };
-    let ends = |id: &str, title: &str, run| Entry { id: id.into(), title: title.into(), icon: Some(id.into()), confirm: Some(format!("{title}?")), danger: true, wrap: true, run, ..Default::default() };
-    let keeps = |id: &str, title: &str, run| Entry { confirm: None, danger: false, wrap: false, keeps_session: true, ..ends(id, title, run) };
+    let ends = |id: &str, title: &str, run| Entry { id: id.into(), title: title.into(), icon: Some(id.into()), confirm: Some(format!("{title}?")), wrap: true, run, ..Default::default() };
+    let keeps = |id: &str, title: &str, run| Entry { confirm: None, wrap: false, keeps_session: true, ..ends(id, title, run) };
     let mut all = vec![
         ends("shutdown", "Shut down", shutdown), ends("reboot", "Reboot", reboot), keeps("suspend", "Suspend", suspend), keeps("hibernate", "Hibernate", hibernate),
         keeps("lockscreen", "Lock screen", lock), ends("bios", "Reboot to BIOS", firmware),
@@ -51,7 +51,7 @@ fn entries(settings: &serde_json::Value) -> Result<Vec<Entry>, String> {
     // it was: another title for `shutdown` must not turn off the machine without a question. An empty question is none
     for entry in entries {
         match all.iter_mut().find(|e| e.id == entry.id) {
-            Some(old) => *old = Entry { icon: entry.icon.or(old.icon.take()), confirm: entry.confirm.or(old.confirm.is_some().then(|| format!("{}?", entry.title))), danger: entry.danger || old.danger, keeps_session: entry.keeps_session || old.keeps_session, wrap: entry.wrap || old.wrap, ..entry },
+            Some(old) => *old = Entry { icon: entry.icon.or(old.icon.take()), confirm: entry.confirm.or(old.confirm.is_some().then(|| format!("{}?", entry.title))), keeps_session: entry.keeps_session || old.keeps_session, wrap: entry.wrap || old.wrap, ..entry },
             None => all.push(entry),
         }
     }
@@ -67,27 +67,38 @@ fn entries(settings: &serde_json::Value) -> Result<Vec<Entry>, String> {
 fn row(entry: &Entry, off: bool) -> Row {
     Row {
         icon: entry.icon.as_deref().and_then(Icon::name), keywords: entry.keywords.clone(), state: [(entry.keeps_session, State::Active), (off, State::Disabled)].into_iter().filter_map(|(on, state)| on.then_some(state)).collect(),
-        actions: vec![Action { confirm: entry.confirm.clone().filter(|c| !c.is_empty()), danger: entry.danger, ..Action::new("run", &entry.title) }],
+        actions: vec![Action::new("run", &entry.title)],
         ..Row::new(&entry.id, &entry.title)
     }
 }
 
 fn view(rows: usize) -> View {
     View {
-        id: "main".into(), layout: Layout::Tiles, columns: if rows > 6 { 4 } else { 3 }, search: Search::Title, placeholder: Some("Power Menu…".into()), icon: Icon::name("shutdown"),
+        id: "main".into(), layout: Layout::Buttons, columns: if rows > 6 { 4 } else { 3 }, search: Search::Title, placeholder: Some("Power Menu…".into()), icon: Icon::name("shutdown"),
         // Only for the words. Text is no command, so nothing is done with it
         other: Some(Other::new("none", "Nothing matches", When::Nomatch)), ..Default::default()
     }
 }
 
-/// `Could not reboot into Windows`: the question has a verb, the title of an entry may be only a name. A question that
-/// does not say what it is about, such as `Are you sure?`, is no help
-fn complaint(entry: &Entry) -> String {
-    let question = entry.confirm.as_deref().map(|q| q.trim_end_matches('?').trim()).filter(|q| q.to_lowercase().contains(&entry.title.to_lowercase()));
-    let what = question.unwrap_or(&entry.title);
-    let mut letters = what.chars();
+/// The question, if it says what it is about. `Are you sure?` does not
+fn question(entry: &Entry) -> Option<&str> { entry.confirm.as_deref().filter(|q| q.to_lowercase().contains(&entry.title.to_lowercase())) }
+
+/// `reboot into Windows`: the question has a verb, the title of an entry may be only a name
+fn what(entry: &Entry) -> String {
+    let mut letters = question(entry).map_or(entry.title.as_str(), |q| q.trim_end_matches('?').trim()).chars();
     // Only the first one, for the sake of BIOS and Windows
-    format!("Could not {}{}", letters.next().map(|c| c.to_lowercase().to_string()).unwrap_or_default(), letters.as_str())
+    format!("{}{}", letters.next().map(|c| c.to_lowercase().to_string()).unwrap_or_default(), letters.as_str())
+}
+fn complaint(entry: &Entry) -> String { format!("Could not {}", what(entry)) }
+
+/// The page that asks before it runs. The first answer is the one that was meant, so a second Enter is enough
+const ASKS: &str = "confirm";
+fn ask(entry: &Entry) -> [ToShell; 2] {
+    let placeholder = entry.confirm.as_deref().filter(|_| question(entry).is_none()).unwrap_or("Are you sure?");
+    let view = View { id: ASKS.into(), parent: Some("main".into()), columns: 2, placeholder: Some(placeholder.into()), select: Some("yes".into()), ..view(0) };
+    let answer = |id: &str, title: &str, icon: Option<Icon>, state| Row { icon, state, actions: vec![Action::new("run", title)], ..Row::new(id, title) };
+    let yes = answer("yes", &format!("Yes, {}", what(entry)), entry.icon.as_deref().and_then(Icon::name), vec![]);
+    [ToShell::View(Box::new(view)), ToShell::Set(vec![yes, answer("no", "No, cancel", Icon::name("cancel"), vec![State::Active])])]
 }
 
 /// Whether the machine can do it. What is only held up by some program right now, or needs a password, is still offered
@@ -114,13 +125,33 @@ fn menu(window: &Backend, pump: &Pump<(&'static str, bool)>, logind: &'static st
     let (start, mut open, mut cannot) = (Instant::now(), ASKED.map(|(id, _)| id).to_vec(), vec![]);
     for (id, method) in ASKED { pump.job(move |bus| (id, can(bus, logind, method))) }
     // Once they are there no tile comes, goes or moves: the same keys always reach the same one, whatever logind says and
-    // when. The page is not sent again either, as that would take back a question
+    // when
     let mut tiles: Vec<&Entry> = vec![];
+    // What the other page asks about. Until the user is back from that, nothing is sent for this one
+    let mut asked: Option<&Entry> = None;
     let entry = loop {
         let limit = (!open.is_empty()).then(|| if tiles.is_empty() { FIRST } else { PATIENCE }.saturating_sub(start.elapsed()));
         match pump.next(limit) {
             Happened::Closed => return,
-            Happened::Shell(FromShell::Pick(pick)) => if let Some(entry) = all.iter().find(|e| e.id == pick.id) { break entry } else { continue },
+            // A pick can still be from the page before
+            Happened::Shell(FromShell::Pick(pick)) => match asked {
+                Some(entry) if pick.view == ASKS && pick.id == "yes" => break entry,
+                Some(_) if pick.view == ASKS && pick.id == "no" => { window.send(ToShell::Close(Empty {})); return }
+                None if pick.view == "main" => match all.iter().find(|e| e.id == pick.id) {
+                    Some(entry) if entry.confirm.as_deref().is_some_and(|q| !q.is_empty()) => {
+                        asked = Some(entry);
+                        for message in ask(entry) { window.send(message); }
+                        continue
+                    }
+                    Some(entry) => break entry,
+                    None => continue,
+                },
+                _ => continue,
+            },
+            Happened::Shell(FromShell::Back(back)) if asked.is_some() && back.view == ASKS => {
+                asked = None;
+                window.send(ToShell::View(Box::new(view(tiles.len()))));
+            }
             // One that is too late changes nothing, the user may be about to choose
             Happened::Job((id, can)) if open.contains(&id) => {
                 open.retain(|o| *o != id);
@@ -130,6 +161,7 @@ fn menu(window: &Backend, pump: &Pump<(&'static str, bool)>, logind: &'static st
             Happened::Time => if !tiles.is_empty() { open.clear() },
             _ => continue,
         }
+        if asked.is_some() { continue }
         if tiles.is_empty() {
             tiles = all.iter().filter(|e| !cannot.contains(&e.id.as_str())).collect();
             let fewer = view(tiles.len());
@@ -186,7 +218,7 @@ mod tests {
         for entry in &all {
             assert!(std::panic::catch_unwind(|| only_fakes(entry)).is_err(), "{} is no fake", entry.id);
             let row = row(entry, false);
-            assert_eq!((row.state == [State::Active], row.actions[0].confirm.is_some(), row.actions[0].danger), (entry.keeps_session, !entry.keeps_session, !entry.keeps_session), "{}", entry.id);
+            assert_eq!((row.state == [State::Active], entry.confirm.is_some(), row.actions[0].confirm.is_some()), (entry.keeps_session, !entry.keeps_session, false), "{}", entry.id);
             assert_eq!(row.icon, Icon::name(&entry.id));
         }
     }
@@ -194,7 +226,7 @@ mod tests {
     #[test]
     fn rows_of_settings() {
         let settings = json!({"lock": ["mylock"], "wrap": ["first", "--now"], "entries": [
-            {"id": "windows", "title": "Windows", "icon": "windows", "keywords": "reboot into Windows", "confirm": "Reboot into Windows?", "danger": false, "keepsSession": false, "wrap": true, "run": ["other", "x y"]},
+            {"id": "windows", "title": "Windows", "icon": "windows", "keywords": "reboot into Windows", "confirm": "Reboot into Windows?", "keepsSession": false, "wrap": true, "run": ["other", "x y"]},
             {"id": "exit", "title": "Log out", "icon": "close", "keywords": "", "confirm": null, "keepsSession": true, "run": ["bye"]},
             {"id": "reboot", "title": "Restart", "run": ["again"]}, {"id": "lockscreen", "title": "Lock", "icon": "key", "confirm": "Lock it?", "run": ["mylock"]}, {"id": "bios", "title": "Firmware", "confirm": "", "run": ["setup"]}]});
         let all = entries(&settings).expect("settings");
@@ -204,13 +236,12 @@ mod tests {
         assert_eq!((run("lockscreen"), run("suspend"), run("hibernate"), run("exit")), ("mylock".into(), "systemctl|suspend".into(), "systemctl|hibernate".into(), "bye".into()));
         // In the place of a row of ours, which loses its question only if that is said
         assert_eq!((run("reboot"), all[1].title.as_str(), &all[1].icon), ("first|--now|again".into(), "Restart", &Some("reboot".into())));
-        let reboot = &row(&all[1], false).actions[0];
-        assert_eq!((reboot.confirm.as_deref(), reboot.danger), (Some("Restart?"), true));
-        assert_eq!((row(&all[4], false).actions[0].confirm.clone(), all[4].keeps_session, &all[4].icon), (Some("Lock it?".into()), true, &Some("key".into())));
-        assert_eq!(row(&all[5], false).actions[0].confirm, None);
+        assert_eq!(all[1].confirm.as_deref(), Some("Restart?"));
+        assert_eq!((all[4].confirm.clone(), all[4].keeps_session, &all[4].icon), (Some("Lock it?".into()), true, &Some("key".into())));
+        assert_eq!(all[5].confirm.as_deref(), Some(""));
         let windows = row(&all[6], false);
-        assert_eq!((windows.keywords.as_deref(), windows.actions[0].confirm.as_deref(), windows.actions[0].danger), (Some("reboot into Windows"), Some("Reboot into Windows?"), false));
-        assert_eq!((row(&all[7], false).actions[0].confirm.clone(), row(&all[7], false).state, row(&all[7], true).state), (None, vec![State::Active], vec![State::Active, State::Disabled]));
+        assert_eq!((windows.keywords.as_deref(), all[6].confirm.as_deref()), (Some("reboot into Windows"), Some("Reboot into Windows?")));
+        assert_eq!((all[7].confirm.clone(), row(&all[7], false).state, row(&all[7], true).state), (None, vec![State::Active], vec![State::Active, State::Disabled]));
         assert_eq!([5, 6, 7, 8].map(|n| view(n).columns), [3, 3, 4, 4]);
     }
 
@@ -236,6 +267,19 @@ mod tests {
         assert_eq!(of("Lock screen", None), "Could not lock screen");
         assert_eq!(of("Windows", Some("Reboot into Windows?")), "Could not reboot into Windows");
         assert_eq!(of("Log out", Some("Are you sure?")), "Could not log out");
+    }
+
+    #[test]
+    fn questions() {
+        let of = |title: &str, confirm: &str| {
+            let [ToShell::View(view), ToShell::Set(rows)] = ask(&Entry { title: title.into(), confirm: Some(confirm.into()), icon: Some("reboot".into()), ..Default::default() }) else { panic!("no page") };
+            assert_eq!((view.parent.as_deref(), view.select.as_deref(), view.columns, view.layout), (Some("main"), Some("yes"), 2, Layout::Buttons));
+            assert_eq!(rows.iter().map(|r| (r.id.as_str(), r.state.len())).collect::<Vec<_>>(), [("yes", 0), ("no", 1)]);
+            format!("{} {} | {}", view.placeholder.expect("a question"), rows[0].title, rows[1].title)
+        };
+        assert_eq!(of("Shut down", "Shut down?"), "Are you sure? Yes, shut down | No, cancel");
+        assert_eq!(of("Windows", "Reboot into Windows?"), "Are you sure? Yes, reboot into Windows | No, cancel");
+        assert_eq!(of("Work", "End all meetings?"), "End all meetings? Yes, work | No, cancel");
     }
 
     fn start(logind: &'static str, settings: Value) -> Menu {
@@ -277,7 +321,7 @@ mod tests {
         assert!(before.elapsed() < Duration::from_secs(2), "{:?}", before.elapsed());
         assert_eq!(ids(menu.expect("all rows", |m| matches!(m, ToShell::Set(_)))), ALL);
         assert!(before.elapsed() < Duration::from_secs(2), "{:?}", before.elapsed());
-        assert_eq!(menu.log().matches(r#""columns":"#).count(), 1, "a page that is sent again takes back a question");
+        assert_eq!(menu.log().matches(r#""columns":"#).count(), 1);
         // After the first rows: what the machine can do comes to life, the rest stays where it is
         let _late = Service::own("org.example.LoginLate", "/org/freedesktop/login1", XML, |method, _| { thread::sleep(Duration::from_millis(100)); Some((if method == "CanHibernate" { "yes" } else { "no" },).to_variant()) });
         let mut menu = start("late", settings);
@@ -304,6 +348,13 @@ mod tests {
             menu.pick("main", "nonsense", "run");
             menu.pick("main", id, "run");
             menu.pick("main", id, "run");
+            if ["shutdown", "reboot", "bios", "other"].contains(&id) {
+                menu.expect("the question", |m| matches!(m, ToShell::Set(rows) if rows[0].id == "yes"));
+                menu.pick("main", "yes", "run");
+                thread::sleep(Duration::from_millis(50));
+                assert!(!menu.log().contains(r#""close""#), "{id} without an answer");
+                menu.pick("confirm", "yes", "run");
+            }
             menu.expect("the end", |m| matches!(m, ToShell::Close(_)));
             thread::sleep(Duration::from_millis(50));
             assert_eq!(calls(&file), "", "{id} ran before the window was gone");
@@ -314,6 +365,21 @@ mod tests {
             assert_eq!(calls(&file).replace(FAKE, "FAKE").replace(&*file.to_string_lossy(), "FILE"), format!("{wanted}\n"));
             fs::remove_file(&file).expect("the file");
         }
+        // Back to the tiles, and the other answer
+        let mut menu = start("nobody", settings.clone());
+        menu.expect("rows", |m| matches!(m, ToShell::Set(_)));
+        menu.pick("main", "reboot", "run");
+        menu.expect("the question", |m| matches!(m, ToShell::Set(rows) if rows[0].title == "Yes, reboot"));
+        menu.send(FromShell::Back(Back { view: "confirm".into() }));
+        menu.expect("the page", |m| matches!(m, ToShell::View(view) if view.id == "main"));
+        menu.expect("the tiles", |m| matches!(m, ToShell::Set(rows) if rows[0].id == "shutdown"));
+        menu.pick("main", "shutdown", "run");
+        menu.expect("the other question", |m| matches!(m, ToShell::Set(rows) if rows[0].title == "Yes, shut down"));
+        menu.pick("confirm", "no", "run");
+        menu.expect("the end", |m| matches!(m, ToShell::Close(_)));
+        menu.send(FromShell::Closed(Closed::default()));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(calls(&file), "");
         // Closed without a choice
         let mut menu = start("nobody", settings);
         menu.expect("rows", |m| matches!(m, ToShell::Set(_)));

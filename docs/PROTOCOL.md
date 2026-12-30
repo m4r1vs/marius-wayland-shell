@@ -30,7 +30,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `lock` | there is no message to unlock, on purpose |
 
 ```json
-{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note"]}}
+{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons"]}}
 {"closed": {"reason": "picked"}}
 {"states": {"locked": false, "dnd": true, "menu": "bluetooth"}}
 {"ok": {}}
@@ -80,7 +80,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 
 | Field | |
 |---|---|
-| `layout` | `list`, `grid`, `tiles`, `text`, `prompt`; `columns` for the first three. A `grid` only shows the `icon` of its rows, such as an emoji, and has 10 columns if nothing else is said. `text` shows no rows, `text` is for a page to read |
+| `layout` | `list`, `grid`, `tiles`, `buttons`, `text`, `prompt`; `columns` for the first four. A `grid` only shows the `icon` of its rows, such as an emoji, and has 10 columns if nothing else is said. `text` shows no rows, `text` is for a page to read |
 | `lines` | how many lines a title may have. Rows are then as high as their text. Tiles stay as high as they are and have room for two |
 | `width` | `normal` or `wide`, for pictures or several columns with long titles. A text never changes the width of the window: `status`, `hint`, `error` and the like wrap or are cut |
 | `accent` | `primary`, `secondary`, `tertiary`, or `off` for something that is turned off |
@@ -90,7 +90,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `query` | puts this text into the field, `""` empties it. Without it the text stays |
 | `hint` | a quiet second line in the field |
 | `other` | an action for text that is no row, see below |
-| `parent` | Backspace in an empty field sends `back` |
+| `parent` | the page before this one. Esc, and Backspace in an empty field, send `back`, see below |
 | `multi` | Tab marks rows |
 | `empty` | shown if the page has no rows at all. Nothing is shown if there are some and none of them matches |
 | `select` | the row to select. If it is not there yet, as soon as it comes, unless the user has moved meanwhile |
@@ -100,6 +100,8 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `title`, `text`, `placeholder`, `icon` | content. `icon` is in the field, a `path` in its full height |
 
 A page that is left loses its rows. After `back`, send its view and rows again.
+
+**Esc is one step back.** It first takes back a question (`confirm`), then sends `back` on a page with a `parent`, also if there is text in the field, and otherwise closes the window. It also closes it on the page that the menu has opened with, even if that has a `parent`: whoever opens a page directly does not come from there. That is the page that is there when the user first picks or submits something. If the back end does not show another page after `back`, the next Esc closes the window, so nobody is held up.
 
 **A row** has `id` (required), `title`, `subtitle`, `hint`, `keywords` (searched, not shown), `icon`, `image`, `state` (`active`, `urgent`, `disabled`), `value`, `section`, `actions` and `weight`. All text is plain. A row with a known `id` replaces it in its place, which is also how `keywords` and `section` change, as `update` does not have them. An `icon` is a `name` from our own table (a glyph here, an SF Symbol on macOS), an `app` icon, a `path`, a `text` such as an emoji, or a `color`.
 
@@ -154,6 +156,8 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"row":{"id":"dunes.jpg","title":"dunes","image":"/tmp/example/thumbs/dunes.jpg"}}
 {"row":{"id":"room:2","title":"Kitchen","subtitle":"Relax","value":"45 %","icon":{"name":"light-on"},"state":["active"]}}
 ```
+
+**Buttons** are for a few large things to do, such as those of a power menu: squares with a large `icon` and the title below. The selected one becomes a cookie, and those that are `active` have another color. With one or two `columns` they are lower and as wide as the window, for the answers to a question.
 
 **States.** `active`, `urgent` and `disabled`; `busy` has a spinner and ignores Enter; `quiet` stands back behind the others; `pinned` has a pin after its title.
 

@@ -5,6 +5,7 @@ mod canvas;
 mod cell;
 mod history;
 mod menus;
+mod photo;
 mod picker;
 mod server;
 mod spring;

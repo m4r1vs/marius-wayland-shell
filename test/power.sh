@@ -13,7 +13,7 @@ part() {
     jq -e --arg fake "$FAKE/record" '.power | [.lock, .suspend, .hibernate, .shutdown, .reboot, .firmware, (.wrap // empty), (.entries // [] | .[].run)]
       | length >= 6 and all(.[]; .[0] == $fake or (.[0] == "env" and (.[1] | startswith("FAIL=")) and .[2] == $fake))' "$CONF/settings.json" >/dev/null || { echo "FAIL  power: a command is not a fake"; exit 1; }
   }
-  opens() { [ -z "$(state menu)" ] || combo esc; in_box "rm -f $calls"; in_box '$1 menu power'; sleep "${1:-0.7}"; }
+  opens() { shut; in_box "rm -f $calls"; in_box '$1 menu power'; sleep "${1:-0.7}"; }
   # What ran, without the names of the fakes
   ran() { in_box "cat $calls 2>/dev/null" | jq -r --arg fake "$FAKE/record" '.[1:] | map(if . == $fake then "fake" else . end) | join(" ")' | paste -sd,; }
   logind() {
@@ -21,18 +21,19 @@ part() {
     [ -z "${1:-}" ] || { mock=$("$S" spawn "$box" -e DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/sbx/bus -- "$PY" -m dbusmock --system -t "$W/test/fixtures/power/logind.py" -p "$1" 2>/dev/null); sleep 0.8; }
   }
   # Keys in the first moment, one process for all of them: soon SECONDS KEY…
-  soon() { [ -z "$(state menu)" ] || combo esc; in_box 'rm -f '"$calls"'; "$1" menu power; sleep '"$1"'; for k in '"${*:2}"'; do "$PY" -I '"$W"'/sandbox/inputd.py combo $k; done'; sleep 0.6; }
+  soon() { shut; in_box 'rm -f '"$calls"'; "$1" menu power; sleep '"$1"'; for k in '"${*:2}"'; do "$PY" -I '"$W"'/sandbox/inputd.py combo $k; done'; sleep 0.6; }
   local entries='.power.wrap = [$fake, "wrap"] | .power.entries = [
     {id: "windows", title: "Windows", icon: "windows", keywords: "reboot into Windows", confirm: "Reboot into Windows?", wrap: true, run: [$fake, "other", "one argument"]},
     {id: "exit", title: "Restart hyprland", icon: "hyprland", confirm: "Restart hyprland?", run: [$fake, "exit"]}]'
 
   settings
   opens; shot power; combo enter; shot power-asks; ok "power: Enter on Shut down only asks" "$(ran)$(state menu)" power
-  combo enter; ok "power: the second one runs it, once" "$(ran)" shutdown; ok "power: and the window is closed" "$(state menu)" ""
-  opens; combo enter; combo right; combo left; combo enter; ok "power: moving away takes the question back" "$(ran)" ""; combo enter; ok "power: then it is asked again" "$(ran)" shutdown
-  opens; combo enter; key x; key -k BackSpace; combo enter; ok "power: typing takes it back too" "$(ran)" ""
+  combo enter; ok "power: the first answer runs it, once" "$(ran)" shutdown; ok "power: and the window is closed" "$(state menu)" ""
+  opens; combo enter; combo right; shot power-asks-no; combo enter; ok "power: the other answer runs nothing" "$(ran)$(state menu)" ""
+  opens; shot power-first; combo right; combo enter; combo esc; shot power-back; ok "power: Esc goes back to the tiles" "$(ran)$(state menu)" power; combo left 0.6; shot power-back; ok "power: which are the same" "$(same power-first power-back)" 0; combo right; combo enter; combo enter; ok "power: and can be chosen again" "$(ran)" reboot
+  opens; combo enter; key no; combo enter; ok "power: an answer by its name" "$(ran)$(state menu)" ""; opens; combo enter; key -k BackSpace; ok "power: Backspace goes back as well" "$(ran)$(state menu)" power; combo enter; combo enter; ok "power: (to the tiles)" "$(ran)" shutdown
   opens; "$S" combo "$box" enter 1500 >/dev/null; sleep 0.3; ok "power: Enter that is held only asks" "$(ran)$(state menu)" power; combo enter; ok "power: and has to be pressed again" "$(ran)" shutdown
-  opens; combo enter; combo esc; ok "power: Esc runs nothing" "$(ran)$(state menu)" ""
+  opens; combo enter; combo esc; combo esc; ok "power: Esc runs nothing" "$(ran)$(state menu)" ""
   opens; combo right; combo enter; combo enter; ok "power: Reboot" "$(ran)" reboot
   opens; combo right; combo right; shot power-moved; combo enter; ok "power: Suspend runs at once" "$(ran)" suspend
   opens; combo down; combo enter; ok "power: Hibernate runs at once" "$(ran)" hibernate
@@ -41,7 +42,7 @@ part() {
   opens; combo ctrl+e; combo ctrl+y; combo enter; combo enter; ok "power: and ctrl+y to the start" "$(ran)" shutdown
   opens; key bios; shot power-typed; combo enter; ok "power: Reboot to BIOS asks" "$(ran)" ""; combo enter; ok "power: by its name" "$(ran)" firmware
   opens; key qqq; sleep 1; shot power-none; combo enter; ok "power: other text does nothing" "$(ran)$(state menu)" power
-  opens; "$S" ptr "$box" move 950 400 >/dev/null; "$S" ptr "$box" move 960 402 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "power: a click on Reboot asks as well" "$(ran)" ""; "$S" ptr "$box" click >/dev/null; sleep 0.4; ok "power: and the second one runs it" "$(ran)" reboot; "$S" ptr "$box" move 5 5 >/dev/null
+  opens; "$S" ptr "$box" move 950 400 >/dev/null; "$S" ptr "$box" move 960 402 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "power: a click on Reboot asks as well" "$(ran)" ""; "$S" ptr "$box" click >/dev/null; sleep 0.3; ok "power: a second one in the same place is no answer" "$(ran)$(state menu)" power; "$S" ptr "$box" move 800 416 >/dev/null; "$S" ptr "$box" click >/dev/null; sleep 0.4; ok "power: one on the answer runs it" "$(ran)" reboot; "$S" ptr "$box" move 5 5 >/dev/null
 
   settings "$entries"
   opens; shot power-entries; key windows; combo enter; shot power-entry-asks; ok "power: an entry asks its own question" "$(ran)" ""; combo enter; ok "power: an entry with wrap" "$(ran)" "wrap fake other one argument"

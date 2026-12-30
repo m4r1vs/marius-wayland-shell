@@ -1,5 +1,5 @@
 //! The widgets of one row. They are used again for other rows.
-use crate::{blob::{Blob, Shape}, spring::*, stage::Rect};
+use crate::{blob::{Blob, Shape}, photo::Photo, spring::*, stage::Rect};
 use gtk4::{Widget, gdk, gdk_pixbuf, gio, glib, graphene, prelude::*};
 use protocol::{Icon, Row, State};
 use std::{cell::{OnceCell, RefCell}, collections::HashMap, path::PathBuf, sync::LazyLock};
@@ -16,6 +16,10 @@ pub enum Kind {
     Picture,
     /// A tile with a large value, such as `45 %`
     Card,
+    /// A large square that becomes a cookie
+    Button,
+    /// One of two answers, half as wide as the window
+    Answer,
 }
 
 /// How a row is drawn, besides what is in it
@@ -52,6 +56,8 @@ struct More {
     hint: gtk4::Label,
     /// Always of the same size, whatever is in the file
     frame: gtk4::Overlay,
+    /// Around that of a tile
+    leaf: Option<Photo>,
     picture: gtk4::Picture,
     /// Of a card
     value: Option<gtk4::Label>,
@@ -81,9 +87,9 @@ fn label(class: &str, parent: &gtk4::Box) -> gtk4::Label {
 
 impl Cell {
     pub fn new(kind: Kind) -> Self {
-        let (tile, small) = (kind == Kind::Tile, matches!(kind, Kind::Picture | Kind::Card));
-        let root = gtk4::Box::builder().css_classes([match kind { Kind::Row => "row", Kind::Tile => "tile", Kind::Grid => "cell", Kind::Picture => "picture", Kind::Card => "card" }]).build();
-        root.set_orientation(if tile || small { gtk4::Orientation::Vertical } else { gtk4::Orientation::Horizontal });
+        let (tile, small, button) = (kind == Kind::Tile, matches!(kind, Kind::Picture | Kind::Card), matches!(kind, Kind::Button | Kind::Answer));
+        let root = gtk4::Box::builder().css_classes([match kind { Kind::Row => "row", Kind::Tile => "tile", Kind::Grid => "cell", Kind::Picture => "picture", Kind::Card => "card", Kind::Button => "button", Kind::Answer => "answer" }]).build();
+        root.set_orientation(if tile || small || button { gtk4::Orientation::Vertical } else { gtk4::Orientation::Horizontal });
         let sign = gtk4::Label::builder().css_classes(["sign"]).build();
         let still = Spring::new(0.0, motion().default);
         if kind == Kind::Grid {
@@ -92,13 +98,15 @@ impl Cell {
             return Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, busy: false, sign, more: None };
         }
         let blob = Blob::new(Self::shape(kind, false));
-        let icon = gtk4::Image::builder().pixel_size(if kind == Kind::Card { 24 } else { 32 }).build();
-        let mark = gtk4::Overlay::builder().child(&blob).css_classes(["mark"]).valign(gtk4::Align::Center).halign(gtk4::Align::Center).build();
+        let icon = gtk4::Image::builder().pixel_size(match kind { Kind::Card => 24, Kind::Button => 64, Kind::Answer => 48, _ => 32 }).build();
+        let mark = gtk4::Overlay::builder().css_classes(["mark"]).valign(gtk4::Align::Center).halign(gtk4::Align::Center).build();
+        // Behind all of a button, and only behind the icon of the others
+        if button { mark.set_child(Some(&gtk4::Box::default())) } else { mark.set_child(Some(&blob)) }
         mark.add_overlay(&icon);
         mark.add_overlay(&sign);
         blob.set_visible(!small);
         // Nothing else says how large it is then, and it would hang down from its middle
-        if kind == Kind::Picture { mark.set_measure_overlay(&sign, true); mark.set_measure_overlay(&icon, true) }
+        if kind == Kind::Picture || button { mark.set_measure_overlay(&sign, true); mark.set_measure_overlay(&icon, true) }
         let value = (kind == Kind::Card).then(|| {
             // Without a fixed place for the icon, a long value would move it out
             let top = gtk4::Box::builder().spacing(8).build();
@@ -109,11 +117,10 @@ impl Cell {
             root.append(&top);
             value
         });
-        if !small { root.append(&mark) }
+        if !small && !button { root.append(&mark) }
         // A picture on its own takes as much height as its shape wants, not what was asked for. On top of a box it has no say
         let frame = gtk4::Overlay::builder().css_classes(["photo"]).child(&gtk4::Box::default()).overflow(gtk4::Overflow::Hidden).valign(gtk4::Align::Center).visible(false).build();
         if kind == Kind::Picture {
-            for side in [Widget::set_margin_start, Widget::set_margin_end, Widget::set_margin_top] { side(frame.upcast_ref(), AROUND) }
             // Until the picture is there
             frame.add_overlay(&mark);
         } else {
@@ -123,27 +130,51 @@ impl Cell {
         }
         let picture = gtk4::Picture::builder().content_fit(gtk4::ContentFit::Cover).build();
         frame.add_overlay(&picture);
-        root.append(&frame);
+        let leaf = (kind == Kind::Picture).then(|| {
+            let leaf = Photo::new(&frame);
+            for side in [Widget::set_margin_start, Widget::set_margin_end, Widget::set_margin_top] { side(leaf.upcast_ref(), INSIDE) }
+            root.append(&leaf);
+            leaf
+        });
+        if leaf.is_none() && !button { root.append(&frame) }
         let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).valign(gtk4::Align::Center).hexpand(true).build();
-        root.append(&texts);
+        if button {
+            texts.append(&mark);
+            let whole = gtk4::Overlay::builder().vexpand(true).build();
+            if kind == Kind::Button { whole.set_child(Some(&blob)) } else { whole.set_child(Some(&gtk4::Box::default())) }
+            whole.add_overlay(&texts);
+            root.append(&whole);
+        } else { root.append(&texts) }
         let (title, subtitle) = (label("title", &texts), label("subtitle", &texts));
-        let hint = label("hint", if tile { &texts } else { &root });
-        if tile || kind == Kind::Picture {
+        let hint = label("hint", if tile || button { &texts } else { &root });
+        if tile || button || kind == Kind::Picture {
             for l in [&title, &subtitle, &hint] { l.set_halign(gtk4::Align::Center) }
             title.set_justify(gtk4::Justification::Center);
             root.set_valign(gtk4::Align::Fill);
         }
-        Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, busy: false, more: Some(More { blob, icon, mark, title, subtitle, hint, frame, picture, value, pin: OnceCell::new(), spinner: OnceCell::new() }) }
+        Self { root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, busy: false, more: Some(More { blob, icon, mark, title, subtitle, hint, frame, leaf, picture, value, pin: OnceCell::new(), spinner: OnceCell::new() }) }
     }
 
     fn shape(kind: Kind, on: bool) -> Shape {
+        // As large as the button. One that is not selected is a square of the style sheet
+        if kind == Kind::Button { return Shape { lobes: 12, size: if on { BUTTON } else { BUTTON * 0.8 }, depth: if on { 0.0415 } else { 0.0 }, turn: 0.0 } }
         let size = if kind == Kind::Tile { 72.0 } else { 52.0 };
         if on { Shape { lobes: 7, size: size + 4.0, depth: 0.07, turn: 0.0 } } else { Shape { lobes: 7, size, depth: 0.0, turn: -0.2 } }
     }
 
     pub fn select(&self, on: bool, animate: bool) {
         if on { self.root.add_css_class("selected") } else { self.root.remove_css_class("selected") }
-        if let Some(more) = &self.more { more.blob.set_shape(Self::shape(self.kind, on), animate) }
+        if let Some(more) = &self.more {
+            more.blob.set_shape(Self::shape(self.kind, on), animate);
+            if let Some(leaf) = &more.leaf { leaf.select(on, animate) }
+        }
+    }
+
+    /// Every second picture is a leaf that points the other way
+    pub fn turned(&self, turned: bool) {
+        let Some(leaf) = self.more.as_ref().and_then(|more| more.leaf.as_ref()) else { return };
+        if turned { self.root.add_css_class("turned") } else { self.root.remove_css_class("turned") }
+        leaf.set_turned(turned);
     }
 
     /// Turns the spinner of a row that is busy
@@ -192,7 +223,7 @@ impl Cell {
                 spinner.set_valign(gtk4::Align::Center);
                 spinner.add_css_class("spinner");
                 match self.kind {
-                    Kind::Tile => beside(&more.hint, &spinner),
+                    Kind::Tile | Kind::Button | Kind::Answer => beside(&more.hint, &spinner),
                     // In the place of the icon
                     Kind::Card => more.mark.parent().and_downcast::<gtk4::Box>().expect("a box").append(&spinner),
                     Kind::Picture => { spinner.set_halign(gtk4::Align::Center); more.frame.add_overlay(&spinner) }
@@ -204,7 +235,7 @@ impl Cell {
         if let Some(spinner) = more.spinner.get() { spinner.set_visible(self.busy) }
         more.mark.set_visible(row.icon.is_some() && match self.kind { Kind::Picture => image.is_none() && !self.busy, Kind::Card => !self.busy, _ => true });
         let side = if self.kind == Kind::Tile { 84 } else { 60 };
-        more.blob.set_size_request(side, side);
+        if !matches!(self.kind, Kind::Button | Kind::Answer) { more.blob.set_size_request(side, side) }
         more.blob.set_fill(icon.color.as_deref().filter(|c| c.starts_with('#')).and_then(|c| gdk::RGBA::parse(c).ok()));
         more.icon.set_visible(icon.app.is_some() || icon.path.is_some());
         if let Some(app) = &icon.app { match gio::Icon::for_string(app) { Ok(i) => more.icon.set_from_gicon(&i), Err(_) => more.icon.set_icon_name(Some("application-x-executable")) } }
@@ -225,6 +256,10 @@ impl Drop for Cell { fn drop(&mut self) { self.root.unparent() } }
 
 /// Between a picture and the edge of its row, on all sides. The style sheet has the corners that go with it
 pub const AROUND: i32 = 8;
+/// The same for a tile that is a picture
+pub const INSIDE: i32 = 6;
+/// Both sides of a button
+pub const BUTTON: f64 = 200.0;
 
 /// Of the frame of a picture. The text is beside it
 const WIDTH: i32 = 200;

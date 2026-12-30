@@ -17,7 +17,7 @@ part() {
     for _ in {1..60}; do [ -n "$(owner)" ] && [ "$(owner)" = "$(in_box 'cat /tmp/sbx/nm.pid')" ] && break; sleep 0.05; done; sleep 0.3; calls >/dev/null
   }
   is() { for _ in {1..60}; do [ "$(state menu)" = "$1" ] && break; sleep 0.05; done; }
-  open() { [ -z "$(state menu)" ] || combo esc; is ""; in_box '$1 menu wifi'; is wifi; sleep 0.5; calls >/dev/null; }
+  open() { shut; is ""; in_box '$1 menu wifi'; is wifi; sleep 0.5; calls >/dev/null; }
   # Finds a network, and picks it
   join() { key "$1"; combo enter "${2:-0.3}"; }
   notified() { in_box 'grep -a Notify /tmp/sbx/notes 2>/dev/null; : >/tmp/sbx/notes' | cut -d'"' -f6,8 | tr '"' ' '; }
