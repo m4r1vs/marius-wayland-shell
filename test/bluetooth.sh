@@ -32,4 +32,5 @@ part() {
   open; key scan; combo enter 1.5; shot bluetooth-scan; did "scan" "StartDiscovery"
   radio Leave string:$id:07; radio Leave string:$id:05; shot bluetooth-left; combo esc; did "the scan ends with the window" "StopDiscovery,discovery ended"
   bluez '{"scan": 700}'; open; key scan; combo enter 0.1; combo enter 0.1; shot bluetooth-scan-starts; sleep 1.2; shot bluetooth-scan-once; did "two quick presses start one scan" "StartDiscovery"
+  bluez '{"around": true, "battery": {"AA:00:00:00:00:02": 15}}'; open; shot bluetooth-low-battery; key scan; combo enter 4; shot bluetooth-nearby; combo esc
 }

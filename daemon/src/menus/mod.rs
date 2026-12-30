@@ -18,10 +18,16 @@ pub mod test;
 
 pub use {emoji::read_emoji, search::read_apps};
 use crate::server::Backend;
+#[cfg(any(feature = "bluetooth", feature = "wifi"))]
+use protocol::{Icon, Part};
 use std::{env, io::{self, Write}, process::{Command, Stdio}};
 
 /// A menu runs in a thread of its own until its window is closed, so it may block, and it must not touch GTK
 pub struct Builtin { pub run: fn(&Backend), /** It gets its part of settings.json */ pub settings: bool }
+
+/// This machine, in a line of what is connected
+#[cfg(any(feature = "bluetooth", feature = "wifi"))]
+fn here() -> Part { Part { icon: Icon::name("laptop"), title: Some("This computer".into()), ..Default::default() } }
 
 /// Only those that are written: `READY` is in the file of each menu
 pub fn find(name: &str) -> Option<Builtin> {

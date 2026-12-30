@@ -7,7 +7,9 @@ A test changes the rest with methods of org.example.Radio, like
     dbus-send --system --print-reply --dest=org.freedesktop.NetworkManager /org/freedesktop org.example.Radio.Leave string:Guest
 Parameters: {"wifi": false} without an adapter, {"radio": false} with it turned off, {"hardware": false} with a switch that
 blocks it, {"empty": true} without networks, {"managed": false} with an adapter that is left to others,
-{"first": 2500}: how long after the adapter is ready the first networks are found, 300 ms if it is not there"""
+{"first": 2500}: how long after the adapter is ready the first networks are found, 300 ms if it is not there.
+For showing it to people: {"internet": true} says whether there is internet behind a network, which Guest only has after a login,
+{"pace": 700} is how long each step of connecting takes, and {"walk": true} changes the signals as if somebody walks around"""
 
 import json
 import os
@@ -50,7 +52,7 @@ CONNECTIONS = [
     ("Loft", "802-11-wireless", "Loft", "an old one", 20),
     ("Café Nord", "vpn", None, None, 100), ("Cable", "802-3-ethernet", None, None, 50),
 ]
-STATE = {"count": 0, "try": 0, "active": None, "secrets": {}, "timer": None, "first": 300}
+STATE = {"count": 0, "try": 0, "active": None, "secrets": {}, "timer": None, "first": 300, "pace": 200, "internet": False}
 
 
 def told(line):
@@ -226,7 +228,7 @@ class Device(DBusMockObject):
         else:
             steps += [(70, 0), (80, 0), (90, 0), (100, 0)]
         for n, (state, reason) in enumerate(steps):
-            later(150 + 200 * n, self.step, number, state, reason, best)
+            later(150 + STATE["pace"] * n, self.step, number, state, reason, best)
         return STATE["active"]
 
     def step(self, number, state, reason, best):
@@ -236,6 +238,9 @@ class Device(DBusMockObject):
             self.end(120, reason)
             return
         self.state(state, reason)
+        if state == 100 and STATE["internet"]:
+            online(0)
+            later(STATE["pace"], online, 2 if point(best) == "Guest" else 4)
         if state == 100:
             change(self, WIRELESS, {"ActiveAccessPoint": best})
             change(the(STATE["active"]), ACTIVE, {"State": dbus.UInt32(2)})
@@ -259,6 +264,20 @@ class Device(DBusMockObject):
             for n, network in enumerate(LATE):
                 later(start + 200 * n, lambda w=network: self.props[DEVICE]["State"] >= 30 and w[0] not in map(point, self.props[WIRELESS]["AccessPoints"]) and appear(w))
         later(start + 600, lambda: change(self, WIRELESS, {"LastScan": dbus.Int64(self.props[WIRELESS]["LastScan"] + 1000)}))
+
+
+def online(what):
+    change(the(ROOT), NM, {"Connectivity": dbus.UInt32(what)})
+
+
+def walk(n=0):
+    """The one in use becomes weaker and then stronger again, another one the other way around"""
+    way = [82, 70, 52, 38, 26, 38, 52, 70]
+    for name, strength in (("Studio", way[n % 8]), ("Café Nord", 108 - way[n % 8]), ("Attic", 30 + way[(n + 3) % 8] // 2)):
+        found = [p for p in the(WLAN).props[WIRELESS]["AccessPoints"] if point(p) == name] if the(WLAN) else []
+        if found:
+            change(the(found[0]), POINT, {"Strength": dbus.Byte(strength)})
+    later(900, walk, n + 1)
 
 
 def appear(network):
@@ -381,5 +400,12 @@ def load(mock, parameters):
         path = add(ROOT + "/Settings/*", SAVED, {"Unsaved": False, "Flags": dbus.UInt32(0), "Filename": ""}, Saved)
         the(path).settings = complete(name, kind, network, timestamp, {"key-mgmt": "sae" if network == "Loft" else "wpa-psk"} if network else None)
         STATE["secrets"][path] = secret
+    STATE["pace"] = parameters.get("pace", 200)
+    STATE["internet"] = parameters.get("internet", False)
+    if STATE["internet"]:
+        change(the(ROOT), NM, {"ConnectivityCheckAvailable": True, "ConnectivityCheckEnabled": True})
+        online(4)
+    if parameters.get("walk"):
+        later(2500, walk)
     if parameters.get("wifi", True):
         plug(10 if not parameters.get("managed", True) else 30 if on else 20)

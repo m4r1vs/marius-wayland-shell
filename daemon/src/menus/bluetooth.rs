@@ -1,7 +1,7 @@
 //! Devices of BlueZ. `Menu` knows what BlueZ has and what the user looks at, and makes the whole page from that again after
 //! each change, so a page is never older than the last signal. It does nothing itself: what is to be done are `Order`s,
 //! which `bluetooth` carries out in threads, as all of them can take long.
-use super::{bus::{self, *}, notify::{self, Urgency}, run};
+use super::{bus::{self, *}, here, notify::{self, Urgency}, run};
 use crate::server::Backend;
 use gtk4::{gio, glib::{self, variant::ObjectPath}, prelude::*};
 use protocol::*;
@@ -105,6 +105,12 @@ struct Menu {
     select: Option<String>,
     /// The rows are other ones than when something was typed
     afresh: bool,
+    /// The user looks for something new, which is first then. `Some(true)` until there is something to select
+    hunting: Option<bool>,
+    /// How close the new ones are, in steps that do not flicker
+    near: BTreeMap<String, usize>,
+    /// The device that could not be connected, until something else is tried
+    failed: Option<String>,
     /// What the window has
     view: Option<View>,
     rows: Vec<Row>,
@@ -112,10 +118,18 @@ struct Menu {
     orders: Vec<Order>,
 }
 
-struct Device { address: String, name: String, named: bool, icon: &'static str, connected: bool, bonded: bool, trusted: bool, battery: Option<u8> }
+struct Device { address: String, name: String, named: bool, icon: &'static str, connected: bool, bonded: bool, trusted: bool, battery: Option<u8>, near: Option<usize> }
 
 fn yes(of: Option<&Properties>, name: &str) -> Option<bool> { of?.get(name)?.get() }
 fn text(of: Option<&Properties>, name: &str) -> Option<String> { of?.get(name)?.get() }
+
+/// Words for how close a device is, by its signal in dBm. From the first number on it is the next one
+const NEAR: [&str; 3] = ["Further away", "Near", "Very close"];
+const STEPS: [i16; 2] = [-70, -50];
+/// So much more than a step it has to be to get over it
+const SURE: i16 = 4;
+/// The row that stands where the next device will be
+const LOOKING: &str = "looking";
 
 /// What turns the direction of the text around it. Names of devices and networks can have it in them
 pub(super) fn turns(c: char) -> bool { matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') }
@@ -154,10 +168,21 @@ impl Device {
             connected: yes(d, "Connected") == Some(true), trusted: yes(d, "Trusted") == Some(true),
             // An old BlueZ does not tell the difference
             bonded: yes(d, "Bonded").or(yes(d, "Paired")) == Some(true),
-            battery: about.get(BATTERY).and_then(|b| b.get("Percentage")?.get()),
+            battery: about.get(BATTERY).and_then(|b| b.get("Percentage")?.get()), near: None,
         }
     }
     fn id(&self) -> String { format!("device:{}", self.address) }
+
+    fn level(&self) -> Option<Level> { self.battery.filter(|_| self.connected).map(Level::battery) }
+    /// This computer, the device, and what is between them
+    fn line(&self, doing: Option<Doing>, failed: bool) -> Vec<Part> {
+        let link = match doing { Some(Doing::Connecting | Doing::Pairing { .. }) => Link::Busy, _ if failed => Link::Failed, _ if self.connected && !matches!(doing, Some(Doing::Disconnecting | Doing::Forgetting)) => Link::Done, _ => Link::Open };
+        let title = doing.map_or(if self.connected { "Connected" } else if failed { "No connection" } else { "Not connected" }, Doing::text);
+        let icon = Icon { level: self.level().filter(|_| link == Link::Done), ..Icon::name(self.icon).unwrap_or_default() };
+        let text = icon.level.as_ref().map(|_| format!("{}% battery", self.battery.unwrap_or(0)));
+        let state = match link { Link::Done => State::Active, Link::Failed => State::Urgent, Link::Busy => State::Other, _ => State::Disabled };
+        vec![here(), Part { icon: Some(icon), title: Some(title.into()), text, state, link }]
+    }
 
     fn row(&self, doing: Option<Doing>) -> Row {
         let (hint, state) = match (self.connected, self.bonded, self.battery) {
@@ -167,8 +192,17 @@ impl Device {
             (false, true, _) => ("Paired".into(), None),
             (false, false, _) => ("New".into(), None),
         };
+        let mut icon = Icon::name(self.icon);
+        if let Some(icon) = &mut icon { icon.level = self.level() }
+        let (section, level, hint) = if !self.bonded && !self.connected {
+            let level = self.near.map(|near| Level::signal([0.4, 0.7, 1.0][near]));
+            let hint = doing.map_or_else(|| self.near.map_or(hint, |near| NEAR[near].into()), |d| d.text().into());
+            ("Nearby", level, hint)
+        } else {
+            ("Devices", None, doing.map_or(hint, |d| d.text().into()))
+        };
         Row {
-            hint: Some(doing.map_or(hint, |d| d.text().into())), icon: Icon::name(self.icon), section: Some("Devices".into()),
+            hint: Some(hint), icon, level, section: Some(section.into()),
             state: state.into_iter().chain(doing.map(|_| State::Busy)).collect(), ..Row::new(self.id(), &self.name)
         }
     }
@@ -233,7 +267,7 @@ fn trouble(fault: &Fault) -> String {
 impl Menu {
     fn new() -> Self {
         Self { service: Service::Asking, objects: BTreeMap::new(), seen: vec![], adapter: None, block: None, asking: false, turning: None, scan: false, setting: BTreeSet::new(), work: BTreeMap::new(), question: None, at: At::Main,
-            closed: false, select: None, afresh: false, view: None, rows: vec![], out: vec![], orders: vec![] }
+            closed: false, select: None, afresh: false, hunting: None, near: BTreeMap::new(), failed: None, view: None, rows: vec![], out: vec![], orders: vec![] }
     }
 
     // ---- What there is
@@ -242,7 +276,7 @@ impl Menu {
     fn is(&self, property: &str) -> bool { yes(self.adapter(), property) == Some(true) }
     fn powered(&self) -> bool { self.is("Powered") }
     fn device(&self, path: &str) -> Option<Device> {
-        self.objects.get(path).filter(|o| o.contains_key(DEVICE)).or_else(|| self.work.get(path).map(|w| &w.about)).map(Device::new)
+        self.objects.get(path).filter(|o| o.contains_key(DEVICE)).or_else(|| self.work.get(path).map(|w| &w.about)).map(Device::new).map(|d| Device { near: self.near.get(path).copied(), ..d })
     }
     fn sets(&self, path: &str, property: &'static str) -> bool { self.setting.contains(&(path.to_string(), property)) }
     fn gone(&self) -> bool { matches!(self.service, Service::Gone(_)) }
@@ -251,7 +285,9 @@ impl Menu {
     /// Connected ones, then paired ones, then what a scan has found, there with those last that nobody can recognize
     fn devices(&self) -> Vec<(&String, Device)> {
         let mut all: Vec<_> = self.seen.iter().filter_map(|path| Some((path, self.device(path)?))).collect();
-        all.sort_by_key(|(_, d)| if d.connected { 0 } else if d.bonded { 1 } else if d.named { 2 } else { 3 });
+        // Among the new ones the closest is most likely the one that somebody holds next to the computer
+        let far = |d: &Device| NEAR.len() - d.near.map_or(0, |n| n + 1);
+        all.sort_by_key(|(_, d)| if d.connected { (0, 0) } else if d.bonded { (1, 0) } else { (if d.named { 2 } else { 3 }, far(d)) });
         all
     }
 
@@ -300,7 +336,16 @@ impl Menu {
         let new: Vec<String> = self.objects.iter().filter(|(path, object)| ours(object) && !self.seen.contains(path)).map(|(path, _)| path.clone()).collect();
         let seen = self.seen.iter().filter(|path| self.work.contains_key(*path) || self.objects.get(*path).is_some_and(ours)).cloned().chain(new).collect();
         self.seen = seen;
+        let now: BTreeMap<String, i16> = self.objects.iter().filter_map(|(path, o)| Some((path.clone(), o.get(DEVICE)?.get("RSSI")?.get()?))).collect();
+        self.near = now.into_iter().map(|(path, signal)| {
+            let step = |signal: i16| STEPS.iter().filter(|from| signal >= **from).count();
+            let last = self.near.get(&path).copied();
+            // Between the two it stays what it was
+            let near = last.map_or(step(signal), |last| last.clamp(step(signal - SURE), step(signal + SURE)));
+            (path, near)
+        }).collect();
         if self.powered() { self.block = None } else {
+            (self.hunting, self.failed) = (None, None);
             (self.scan, self.question, self.at) = (false, None, At::Main);
             // Why it is off or not there
             if matches!(self.service, Service::There) && self.block.is_none() { self.ask_block() }
@@ -340,8 +385,8 @@ impl Menu {
             let doing = self.doing(path);
             let mut tiles = d.tiles(doing);
             if self.sets(path, "Trusted") { tiles[2].state.push(State::Busy) }
-            let status = d.battery.map_or(d.address.clone(), |battery| format!("{battery}% · {}", d.address));
-            return (View { id: d.id(), parent: Some("main".into()), layout: Layout::Tiles, columns: 3, icon: Icon::name(d.icon), busy: doing.is_some(), status: Some(status), placeholder: Some(d.name.clone()), ..plain }, tiles);
+            let body = Body { parts: d.line(doing, self.failed.as_ref() == Some(path)), ..Default::default() };
+            return (View { id: d.id(), parent: Some("main".into()), layout: Layout::Tiles, columns: 3, icon: Icon::name(d.icon), busy: doing.is_some(), status: Some(d.address.clone()), placeholder: Some(d.name.clone()), body: Some(body), ..plain }, tiles);
         }
         let devices = self.devices();
         let connected = devices.iter().filter(|(_, d)| d.connected).count();
@@ -355,9 +400,12 @@ impl Menu {
             let mut row = switch(id, title, if on { "switch-on" } else { "switch-off" }, on);
             if waits { row.state.push(State::Busy) }
             row
-        }));
-        let rows = devices.iter().map(|(path, d)| d.row(self.doing(path))).chain(switches.map(|row| Row { section: Some("Switches".into()), ..row })).collect();
-        (View { status: Some(status), busy: scan, ..main }, rows)
+        })).map(|row| Row { section: Some("Switches".into()), ..row });
+        let (mut new, mut known): (Vec<Row>, Vec<Row>) = (vec![], vec![]);
+        for (path, d) in &devices { if d.bonded || d.connected { &mut known } else { &mut new }.push(d.row(self.doing(path))) }
+        if scan { new.push(Row { icon: Icon::name("find"), hint: Some("Put yours in pairing mode".into()), section: Some("Nearby".into()), state: vec![State::Busy, State::Quiet], ..Row::new(LOOKING, "Looking for devices…") }) }
+        let rows = if self.hunting.is_some() { new.into_iter().chain(known).chain(switches).collect() } else { known.into_iter().chain(new).chain(switches).collect() };
+        (View { status: Some(status), busy: scan, scan, ..main }, rows)
     }
 
     /// The page for what the agent was asked
@@ -385,6 +433,10 @@ impl Menu {
     fn show(&mut self) {
         if self.closed { return self.out.clear() }
         let (view, rows) = self.page();
+        // Once, and only one with a name. From then on the selection is the user's
+        if self.hunting == Some(true) && view.id == "main" && let Some((_, first)) = self.devices().iter().find(|(_, d)| !d.bonded && !d.connected && d.named) {
+            (self.hunting, self.select) = (Some(false), Some(first.id()));
+        }
         let id = self.view.as_ref().map(|old| old.id.clone());
         // From a page that was about the adapter, all of it begins again
         if view.id == "main" && id.as_ref().is_some_and(|id| ["off", "message"].contains(&id.as_str())) { (self.afresh, self.select) = (true, rows.first().map(|row| row.id.clone())) }
@@ -445,6 +497,7 @@ impl Menu {
 
     fn start(&mut self, path: &str, doing: Doing) {
         let Some(about) = self.objects.get(path).filter(|_| !self.work.contains_key(path)).cloned() else { return };
+        self.failed = None;
         self.work.insert(path.into(), Work { doing, since: Instant::now(), asked: false, why: None, paired: false, about });
         let path = path.to_string();
         self.orders.push(match doing { Doing::Connecting => Order::Connect(path), Doing::Disconnecting => Order::Disconnect(path), Doing::Pairing { .. } => Order::Bond(path), Doing::Forgetting => Order::Forget(path) });
@@ -453,6 +506,7 @@ impl Menu {
     fn back(&mut self, view: &str) {
         if !self.sees(view) { return }
         if self.question.is_some() { return self.answer(Reply::Canceled) }
+        self.failed = None;
         let At::Device(path) = std::mem::replace(&mut self.at, At::Main) else { return };
         self.select = self.device(&path).map(|d| d.id());
     }
@@ -554,7 +608,8 @@ impl Menu {
             Done::Scan(on, Ok(())) => {
                 self.scan = on && self.powered();
                 // Not if that is a switch: what is found comes above it, and it would stay selected
-                if self.at == At::Main { self.select = self.devices().first().map(|(_, d)| d.id()) }
+                if self.at == At::Main { self.select = if self.scan { Some(LOOKING.into()) } else { self.devices().first().map(|(_, d)| d.id()) } }
+                if self.scan { self.hunting = Some(true) }
                 if self.closed && self.scan { self.orders.push(Order::Scan(false)) }
             }
             Done::Scan(_, Err(_)) if self.closed => {}
@@ -597,6 +652,7 @@ impl Menu {
             // connect the rest themselves at the same time
             (Err(_), _) if work.paired && device.connected => {}
             (Err(fault), why) => {
+                if matches!(work.doing, Doing::Connecting | Doing::Pairing { .. }) { self.failed = Some(path.into()) }
                 let what = match work.doing { Doing::Connecting => "connect to", Doing::Disconnecting => "disconnect", Doing::Pairing { .. } => "pair with", Doing::Forgetting => "forget" };
                 problem = Some(format!("Could not {what} {}: {}", brief(&device.name, NAME), if self.gone() { NOT_RUNNING.into() } else { why.unwrap_or_else(|| reason(&fault)) }));
             }
@@ -820,9 +876,107 @@ mod tests {
         menu.signal(Signal::Added { path: path(2), interfaces: [(BATTERY.to_string(), values(&[("Percentage", 80u8.to_variant())]))].into() });
         assert!(matches!(told(&mut menu).as_slice(), [ToShell::Set(_)]), "no new page, as that would take a question back");
         assert_eq!(hint(&menu, "device:AA:02"), "Connected · 80%");
-        // The strength of the signal changes all the time
+        assert_eq!(row(&menu, "device:AA:02").icon.as_ref().and_then(|i| i.level.clone()), Some(Level::battery(80)));
+        assert_eq!(row(&menu, "device:AA:03").icon.as_ref().and_then(|i| i.level.clone()), None);
+        // The strength of the signal sets how close a new device is, and small changes stay in the same step
         menu.signal(Signal::Changed { path: path(5), interface: DEVICE.into(), now: values(&[("RSSI", (-60i16).to_variant())]), gone: vec![] });
+        assert!(matches!(told(&mut menu).as_slice(), [ToShell::Set(_)]));
+        assert_eq!((hint(&menu, "device:AA:05"), row(&menu, "device:AA:05").section.as_deref()), ("Near".into(), Some("Nearby")));
+        for rssi in [-58i16, -72, -48] {
+            menu.signal(Signal::Changed { path: path(5), interface: DEVICE.into(), now: values(&[("RSSI", rssi.to_variant())]), gone: vec![] });
+            assert!(told(&mut menu).is_empty(), "hysteresis keeps {rssi} in Near");
+        }
+        menu.signal(Signal::Changed { path: path(2), interface: DEVICE.into(), now: values(&[("RSSI", (-40i16).to_variant())]), gone: vec![] });
+        assert!(told(&mut menu).is_empty(), "connected devices ignore RSSI");
+    }
+
+    #[test]
+    fn battery_rings() {
+        let mut menu = with(&[(1, "Headphones", "cpb"), (2, "Mouse", "cpb"), (3, "Gamepad", "cp"), (4, "Speaker", "pb")]);
+        for (n, pct) in [(1, 80u8), (2, 20), (4, 15)] {
+            menu.signal(Signal::Added { path: path(n), interfaces: [(BATTERY.to_string(), values(&[("Percentage", pct.to_variant())]))].into() });
+        }
+        told(&mut menu);
+        let level = |id| row(&menu, id).icon.as_ref().and_then(|i| i.level.clone());
+        assert_eq!(level("device:AA:01"), Some(Level { value: 0.8, form: Form::Ring, low: false }));
+        assert_eq!(level("device:AA:02"), Some(Level { value: 0.2, form: Form::Ring, low: true }));
+        assert_eq!(level("device:AA:03"), None, "no battery means no ring");
+        assert_eq!(level("device:AA:04"), None, "disconnected device has no ring");
+    }
+
+    #[test]
+    fn device_connection_line() {
+        let mut menu = with(&[(1, "Headphones", "pb")]);
+        menu.signal(Signal::Added { path: path(1), interfaces: [(BATTERY.to_string(), values(&[("Percentage", 18u8.to_variant())]))].into() });
+        told(&mut menu);
+        let parts = |menu: &Menu| page(menu).body.as_ref().expect("body").parts.clone();
+        pick(&mut menu, "device:AA:01", "select");
+        let p = parts(&menu);
+        assert_eq!((p.len(), p[0].title.as_deref(), p[1].title.as_deref(), p[1].link, p[1].state), (2, Some("This computer"), Some("Not connected"), Link::Open, State::Disabled));
+        assert_eq!(p[1].icon.as_ref().and_then(|i| i.level.clone()), None);
+        // Connecting
+        pick(&mut menu, "connected", "select");
+        let p = parts(&menu);
+        assert_eq!((p[1].title.as_deref(), p[1].link, p[1].state), (Some("Connecting…"), Link::Busy, State::Other));
+        // Failed
+        menu.done(Done::Device(path(1), Err(fault("Failed", "br-connection-page-timeout"))));
+        told(&mut menu);
+        let p = parts(&menu);
+        assert_eq!((p[1].title.as_deref(), p[1].link, p[1].state), (Some("No connection"), Link::Failed, State::Urgent));
+        // Back clears failed state
+        menu.back("device:AA:01");
+        told(&mut menu);
+        pick(&mut menu, "device:AA:01", "select");
+        assert_eq!(parts(&menu)[1].link, Link::Open);
+        // Connected with low battery ring and text
+        pick(&mut menu, "connected", "select");
+        change(&mut menu, 1, "Connected", true);
+        menu.done(Done::Device(path(1), Ok(())));
+        told(&mut menu);
+        let p = parts(&menu);
+        assert_eq!((p[1].title.as_deref(), p[1].text.as_deref(), p[1].link, p[1].state), (Some("Connected"), Some("18% battery"), Link::Done, State::Active));
+        assert_eq!(p[1].icon.as_ref().and_then(|i| i.level.clone()), Some(Level::battery(18)));
+        // Disconnecting clears ring
+        pick(&mut menu, "connected", "select");
+        let p = parts(&menu);
+        assert_eq!((p[1].title.as_deref(), p[1].text.as_deref(), p[1].link, p[1].icon.as_ref().and_then(|i| i.level.clone())), (Some("Disconnecting…"), None, Link::Open, None));
+    }
+
+    #[test]
+    fn scanning_and_proximity() {
+        let mut menu = with(&[(1, "Headphones", "cpb")]);
+        pick(&mut menu, "scan", "select");
+        menu.done(Done::Scan(true, Ok(())));
+        assert!(matches!(&told(&mut menu)[0], ToShell::View(v) if v.scan && v.busy && v.select.as_deref() == Some(LOOKING)));
+        assert_eq!(ids(&menu)[0], LOOKING);
+        // Unnamed device arrives first: does not steal selection from Looking
+        let (p_unnamed, o_unnamed) = device(2, "AA-02", "");
+        menu.signal(Signal::Added { path: p_unnamed, interfaces: o_unnamed });
+        assert!(told(&mut menu).iter().all(|m| !matches!(m, ToShell::View(v) if v.select.is_some())));
+        // Named devices arrive with different RSSIs: first named gets selected once, Nearby sorted closest first
+        let add_near = |menu: &mut Menu, n: u8, name: &str, rssi: i16| {
+            let (p, mut o) = device(n, name, "");
+            o.get_mut(DEVICE).unwrap().insert("RSSI".into(), rssi.to_variant());
+            menu.signal(Signal::Added { path: p, interfaces: o });
+        };
+        add_near(&mut menu, 3, "Far", -80);
+        assert!(matches!(&told(&mut menu)[0], ToShell::View(v) if v.select.as_deref() == Some("device:AA:03")));
+        add_near(&mut menu, 4, "Close", -45);
+        add_near(&mut menu, 5, "Mid", -60);
+        let msgs = told(&mut menu);
+        assert!(msgs.iter().all(|m| !matches!(m, ToShell::View(v) if v.select.is_some())), "selection stays with the user once picked");
+        assert_eq!(&ids(&menu)[..5], ["device:AA:04", "device:AA:05", "device:AA:03", "device:AA:02", LOOKING]);
+        assert_eq!((row(&menu, "device:AA:04").hint.as_deref(), row(&menu, "device:AA:05").hint.as_deref(), row(&menu, "device:AA:03").hint.as_deref()), (Some("Very close"), Some("Near"), Some("Further away")));
+        // Hysteresis: -52 keeps Close in Very close; -55 drops it to Near; -46 promotes Far -> Close
+        menu.signal(Signal::Changed { path: path(4), interface: DEVICE.into(), now: values(&[("RSSI", (-52i16).to_variant())]), gone: vec![] });
         assert!(told(&mut menu).is_empty());
+        menu.signal(Signal::Changed { path: path(4), interface: DEVICE.into(), now: values(&[("RSSI", (-55i16).to_variant())]), gone: vec![] });
+        told(&mut menu);
+        assert_eq!(row(&menu, "device:AA:04").hint.as_deref(), Some("Near"));
+        menu.signal(Signal::Changed { path: path(3), interface: DEVICE.into(), now: values(&[("RSSI", (-46i16).to_variant())]), gone: vec![] });
+        told(&mut menu);
+        assert_eq!(ids(&menu)[0], "device:AA:03");
+        assert_eq!(row(&menu, "device:AA:03").hint.as_deref(), Some("Very close"));
     }
 
     #[test]

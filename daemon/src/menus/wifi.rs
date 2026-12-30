@@ -3,7 +3,7 @@
 //!
 //! A password comes from the field, goes to NetworkManager over D-Bus and is forgotten. It must not get into an argument,
 //! a file, the log or a text that is shown, so it is a `Secret` on its way, and errors that quote it are replaced.
-use super::{bluetooth::{REASON, brief, turns}, bus::{self, *}, notify::{self, Urgency}};
+use super::{here, bluetooth::{REASON, brief, turns}, bus::{self, *}, notify::{self, Urgency}};
 use crate::server::Backend;
 use gtk4::{gio, glib::{Variant, variant::ObjectPath}, prelude::*};
 use protocol::*;
@@ -31,6 +31,8 @@ const WRONG: &str = "Wrong password";
 /// NM_DEVICE_STATE, and why it is `FAILED`
 const UNMANAGED: u32 = 10;
 const READY_TO_USE: u32 = 30;
+/// The password was right, or there is none
+const ADDRESS: u32 = 70;
 const CONNECTED: u32 = 100;
 const DEACTIVATING: u32 = 110;
 const FAILED: u32 = 120;
@@ -134,6 +136,8 @@ struct Menu {
     select: Option<String>,
     /// The rows are other ones than when something was typed
     afresh: bool,
+    /// The network that could not be connected and why, and whether that was after the password
+    broken: Option<(Network, String, bool)>,
     /// What the window has
     view: Option<View>,
     rows: Vec<Row>,
@@ -148,6 +152,9 @@ fn path(of: Option<&Properties>, name: &str) -> Option<String> { of?.get(name)?.
 /// A network can have any name, also one that turns the text around it
 fn name(ssid: &[u8]) -> String { String::from_utf8_lossy(ssid).chars().filter(|c| !turns(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect() }
 fn id(ssid: &[u8]) -> String { ssid.iter().map(|b| format!("{b:02x}")).collect() }
+/// The same steps as `bars`, in words
+fn strong(strength: u8) -> &'static str { ["No signal", "Weak", "Fair", "Good", "Strong"][[5, 30, 55, 80].iter().filter(|over| strength > **over).count()] }
+fn signal(strength: u8) -> Option<Icon> { Some(Icon { level: Some(Level::signal(f64::from(strength) / 100.0)), ..Icon::name(&bars(strength)).unwrap_or_default() }) }
 fn bars(strength: u8) -> String { format!("wifi-{}", [5, 30, 55, 80].iter().filter(|over| strength > **over).count()) }
 
 /// As nmcli says it
@@ -227,7 +234,7 @@ fn reason(fault: &Fault) -> String {
 impl Menu {
     fn new() -> Self {
         Self { service: Service::Asking, objects: BTreeMap::new(), adapter: None, known: None, reading: false, stale: false, looked: false, want: None, scan: None, turning: None, tries: vec![], count: 0, ended: BTreeSet::new(),
-            work: BTreeMap::new(), order: vec![], sorted: Default::default(), at: At::Main, closed: false, select: None, afresh: false, view: None, rows: vec![], out: vec![], orders: vec![] }
+            work: BTreeMap::new(), order: vec![], sorted: Default::default(), at: At::Main, closed: false, select: None, afresh: false, broken: None, view: None, rows: vec![], out: vec![], orders: vec![] }
     }
 
     // ---- What there is
@@ -340,11 +347,12 @@ impl Menu {
         let on = self.radio();
         if self.turning.is_some() && on && self.state() >= READY_TO_USE { self.turning = None }
         // It can always be found again on the page of networks, but not if there is none
-        if self.at != At::Main && (!on || self.adapter.is_none()) { self.at = At::Main }
+        if !on || self.adapter.is_none() { self.at = At::Main; self.broken = None }
         // Not if it is lower, as it is when the adapter has begun again
         if self.scan.is_some_and(|(_, before)| self.last_scan() > before || !on || self.adapter.is_none()) { self.scan = None }
         let networks = self.networks();
         let connected = networks.values().find(|n| n.connected).map(|n| n.ssid.clone());
+        if connected.is_some() { self.broken = None }
         let sorted = (networks.keys().cloned().collect(), connected, self.last_scan());
         if sorted != self.sorted {
             let mut all: Vec<_> = networks.into_values().collect();
@@ -366,6 +374,41 @@ impl Menu {
     }
 
     // ---- What the user sees
+
+    /// This computer, the network and the internet. A connection is made from left to right, and where it does not work
+    /// is where the line is broken
+    fn way(&self, networks: &BTreeMap<Vec<u8>, Network>) -> Body {
+        let part = |icon: Option<Icon>, title: &str, text: Option<String>, state: State, link: Link| Part { icon, title: Some(title.into()), text, state, link };
+        let internet = |text: Option<&str>, state, link| part(Icon::name("web"), "Internet", text.map(String::from), state, link);
+        let ours = self.tries.iter().find(|t| !t.old).map(|t| t.network.ssid.as_slice());
+        let used = networks.values().find(|n| n.connected);
+        let parts = if let Some(ssid) = ours.or(self.connecting()).filter(|ssid| used.is_none_or(|n| n.ssid != *ssid)) {
+            let network = networks.get(ssid);
+            // Not those of the connection before
+            let state = if used.is_none() { self.state() } else { 0 };
+            let (first, second) = (state < ADDRESS, (ADDRESS..CONNECTED).contains(&state));
+            let icon = network.map_or(Icon::name("wifi-0"), |n| signal(n.strength));
+            [part(icon, &name(ssid), Some(if first { "Connecting…" } else { "Connected" }.into()), if first { State::Other } else { State::Active }, if first { Link::Busy } else { Link::Done }),
+                internet(second.then_some("Getting an address…"), if second { State::Other } else { State::Disabled }, if second { Link::Busy } else { Link::Open })]
+        } else if let Some(n) = used {
+            let band = value::<u32>(self.of(&n.point, POINT), "Frequency").map(|mhz| match mhz { 0..3000 => "2.4 GHz", 3000..5925 => "5 GHz", _ => "6 GHz" });
+            let text = [Some(strong(n.strength)), band].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            // NM_CONNECTIVITY_STATE. If it was not told whom to ask, or not to, it claims that everything works
+            let looks = ["ConnectivityCheckAvailable", "ConnectivityCheckEnabled"].iter().all(|key| value::<bool>(self.of(ROOT, NM), key) == Some(true));
+            let (text2, state, link) = match value::<u32>(self.of(ROOT, NM), "Connectivity").filter(|_| looks) {
+                Some(1 | 3) => ("No answer", State::Urgent, Link::Failed), Some(2) => ("Wants you to log in", State::Urgent, Link::Failed), Some(4) => ("Works", State::Active, Link::Done),
+                Some(_) => ("Checking…", State::Other, Link::Busy), None => ("Not checked", State::Other, Link::Done),
+            };
+            [part(signal(n.strength), &name(&n.ssid), Some(text), State::Active, Link::Done), internet(Some(text2), state, link)]
+        } else if let Some((n, why, late)) = &self.broken {
+            let icon = networks.get(&n.ssid).map_or(Icon::name("wifi-0"), |n| signal(n.strength));
+            if *late { [part(icon, &name(&n.ssid), n.kind.password().then(|| "Password accepted".into()), State::Active, Link::Done), internet(Some(why), State::Urgent, Link::Failed)] }
+            else { [part(icon, &name(&n.ssid), Some(why.clone()), State::Urgent, Link::Failed), internet(None, State::Disabled, Link::Open)] }
+        } else {
+            [part(Icon::name("wifi-0"), "No network", None, State::Disabled, Link::Open), internet(None, State::Disabled, Link::Open)]
+        };
+        Body { parts: [here()].into_iter().chain(parts).collect(), ..Default::default() }
+    }
 
     fn page(&self) -> (View, Vec<Row>) {
         let plain = View { id: "main".into(), icon: Icon::name("wifi-4"), search: Search::Title, ..Default::default() };
@@ -400,7 +443,8 @@ impl Menu {
             _ => None,
         };
         if !waits { rows.push(Row { icon: Icon::name("wifi-off"), state: vec![State::Urgent], ..Row::new("disable", "Disable Wi-Fi") }) }
-        (View { busy: self.scan.is_some(), text: text.map(String::from), ..main }, rows)
+        let (busy, body) = (self.scan.is_some(), text.is_none().then(|| self.way(&networks)));
+        (View { busy, scan: busy, body, text: text.map(String::from), ..main }, rows)
     }
 
     fn row(&self, n: &Network, other: Option<&[u8]>) -> Row {
@@ -411,7 +455,7 @@ impl Menu {
         let disconnect = n.connected.then(|| action("disconnect", "Disconnect", "alt+d"));
         let forget = (!self.knows(&n.ssid).is_empty()).then(|| Action { confirm: Some("Forget it?".into()), danger: true, ..action("forget", "Forget", "alt+f") });
         Row {
-            hint: Some(hint), icon: Icon::name(&bars(n.strength)), state: n.connected.then_some(State::Active).into_iter().chain(doing.map(|_| State::Busy)).collect(),
+            hint: Some(hint), icon: signal(n.strength), state: n.connected.then_some(State::Active).into_iter().chain(doing.map(|_| State::Busy)).collect(),
             actions: [Action::new("connect", "Connect")].into_iter().chain(disconnect).chain(forget).collect(), ..Row::new(id(&n.ssid), name(&n.ssid))
         }
     }
@@ -430,7 +474,7 @@ impl Menu {
         // An error comes after the page that it is about
         let told = std::mem::take(&mut self.out);
         // A page takes back a question, so one is only sent for a reason. The end of a scan is none
-        let quiet = self.view.as_ref().is_some_and(|old| old.busy && View { busy: false, ..old.clone() } == view);
+        let quiet = self.view.as_ref().is_some_and(|old| old.busy && View { busy: false, scan: false, ..old.clone() } == view);
         if quiet && select.is_none() && query.is_none() { self.out.push(ToShell::Done(Empty {})) }
         else if self.view.as_ref() != Some(&view) || select.is_some() || query.is_some() { self.out.push(ToShell::View(Box::new(View { select, query, ..view.clone() }))) }
         // Those of another page are gone with it
@@ -448,6 +492,9 @@ impl Menu {
     /// Connecting did not work. The notification has nothing around it that says what this is about
     fn failed(&mut self, network: &Network, why: &str) {
         let name = name(&network.ssid);
+        // The way shows where it is broken, and why
+        let shown = self.broken.as_ref().is_some_and(|(n, ..)| n.ssid == network.ssid) && self.networks().values().all(|n| !n.connected);
+        if !self.closed && shown && self.at == At::Main { return }
         self.fail(if self.closed { format!("Failed to connect to {name}: {why}") } else { format!("Could not connect to {name}: {why}") });
     }
 
@@ -500,6 +547,7 @@ impl Menu {
     fn start(&mut self, network: Network, connection: Option<String>, order: impl FnOnce(usize, Network, String) -> Order) {
         let Some(device) = self.adapter.clone() else { return };
         // The adapter only does one, so whatever was on its way ends now
+        self.broken = None;
         for before in &mut self.tries { before.old = true }
         self.count += 1;
         self.tries.push(Try { number: self.count, network: network.clone(), since: Instant::now(), active: None, new: connection.is_none(), connection, reason: None, old: false });
@@ -556,7 +604,8 @@ impl Menu {
             match active {
                 Some(ACTIVATED) => {
                     if done.old { continue }
-                    if self.closed { self.orders.push(Order::Notify { text: format!("Connected to {}", name(&done.network.ssid)), good: true }) } else { self.out.push(ToShell::Note(Note { text: "Connected".into() })) }
+                    // The way says it while the window is open
+                    if self.closed { self.orders.push(Order::Notify { text: format!("Connected to {}", name(&done.network.ssid)), good: true }) }
                 }
                 Some(ENDED) => self.lost(done),
                 _ if done.since.elapsed() >= JOIN => { done.reason = Some(11); self.lost(done) }
@@ -569,6 +618,7 @@ impl Menu {
         // It would only be in the way, with a password that may be wrong
         if done.new && let Some(connection) = done.connection.clone() { self.orders.push(Order::Delete { ssid: None, connections: vec![connection] }) }
         let Some(why) = failure(done.reason).filter(|_| !done.old) else { return };
+        self.broken = Some((done.network.clone(), why.clone(), matches!(done.reason, Some(5 | 6 | 15..=17))));
         if done.reason != Some(NO_SECRETS) { return self.failed(&done.network, &why) }
         self.wrong(done, &why);
     }
@@ -845,7 +895,7 @@ mod tests {
         active(&mut menu, 1, 1);
         active(&mut menu, 1, ACTIVATED);
         menu.done(Done::Join(1, Ok(("/active/1".into(), "/saved/Café".into()))));
-        assert_eq!((note(&told(&mut menu)), menu.tries.len()), (Some("Connected"), 0));
+        assert_eq!((note(&told(&mut menu)), menu.tries.len()), (None, 0));
         // An open one that does not work is not kept
         pick(&mut menu, "Guest", "connect");
         assert!(matches!(orders(&mut menu).as_slice(), [Order::Add { number: 2, password: None, network, .. }] if network.ssid == b"Guest"));
@@ -1042,5 +1092,56 @@ mod tests {
         ends(&mut menu, 1, FAILED, 53);
         assert!(told(&mut menu).is_empty());
         assert_eq!(orders(&mut menu), [Order::Notify { text: "Failed to connect to Café: Not in range".into(), good: false }]);
+    }
+
+    #[test]
+    fn way_to_the_internet() {
+        let parts = |menu: &Menu| page(menu).body.as_ref().expect("way").parts.clone();
+        // Disconnected
+        let mut menu = with(world(READY_TO_USE, AROUND), &["Café"]);
+        let p = parts(&menu);
+        assert_eq!((p.len(), p[0].title.as_deref(), p[1].title.as_deref(), p[1].link, p[2].title.as_deref(), p[2].link), (3, Some("This computer"), Some("No network"), Link::Open, Some("Internet"), Link::Open));
+        assert!(row(&menu, "Studio").icon.as_ref().and_then(|i| i.level.as_ref()).is_some_and(|l| l.form == Form::Signal && (l.value - 0.9).abs() < 1e-9));
+        // Connecting: before ADDRESS, then ADDRESS..CONNECTED
+        pick(&mut menu, "Café", "connect");
+        menu.done(Done::Join(1, Ok(("/active/1".into(), "/saved/Café".into()))));
+        change(&mut menu, WLAN, DEVICE, &[("State", 50u32.to_variant())]);
+        told(&mut menu);
+        let p = parts(&menu);
+        assert_eq!((p[1].title.as_deref(), p[1].text.as_deref(), p[1].link, p[2].text.as_deref(), p[2].link), (Some("Café"), Some("Connecting…"), Link::Busy, None, Link::Open));
+        change(&mut menu, WLAN, DEVICE, &[("State", ADDRESS.to_variant())]);
+        told(&mut menu);
+        let p = parts(&menu);
+        assert_eq!((p[1].text.as_deref(), p[1].link, p[2].text.as_deref(), p[2].link), (Some("Connected"), Link::Done, Some("Getting an address…"), Link::Busy));
+        // Late failure (after password) shows broken link to Internet and suppresses duplicate error banner
+        ends(&mut menu, 1, FAILED, 5);
+        assert_eq!(error(&told(&mut menu)), None);
+        let p = parts(&menu);
+        assert_eq!((p[1].title.as_deref(), p[1].text.as_deref(), p[1].link, p[2].text.as_deref(), p[2].link, p[2].state),
+            (Some("Café"), Some("Password accepted"), Link::Done, Some("Could not get an address"), Link::Failed, State::Urgent));
+        // Early failure shows broken link to network
+        pick(&mut menu, "Guest", "connect");
+        menu.done(Done::Join(2, Ok(("/active/2".into(), "/new".into()))));
+        ends(&mut menu, 2, FAILED, 53);
+        assert_eq!(error(&told(&mut menu)), None);
+        let p = parts(&menu);
+        assert_eq!((p[1].title.as_deref(), p[1].text.as_deref(), p[1].link, p[1].state, p[2].link), (Some("Guest"), Some("Not in range"), Link::Failed, State::Urgent, Link::Open));
+        // Connected with band, strength label, and NM connectivity states
+        let mut menu = with(world(CONNECTED, AROUND), &["Studio"]);
+        change(&mut menu, &point(0), POINT, &[("Strength", 85u8.to_variant()), ("Frequency", 5180u32.to_variant())]);
+        change(&mut menu, ROOT, NM, &[("Connectivity", 4u32.to_variant())]);
+        told(&mut menu);
+        let p = parts(&menu);
+        assert_eq!((p[1].title.as_deref(), p[1].text.as_deref(), p[1].link), (Some("Studio"), Some("Strong · 5 GHz"), Link::Done));
+        assert!(p[1].icon.as_ref().and_then(|i| i.level.as_ref()).is_some_and(|l| l.form == Form::Signal && (l.value - 0.85).abs() < 1e-9));
+        assert_eq!((p[2].text.as_deref(), p[2].state, p[2].link), (Some("Not checked"), State::Other, Link::Done), "without connectivity check enabled");
+        change(&mut menu, ROOT, NM, &[("ConnectivityCheckAvailable", true.to_variant()), ("ConnectivityCheckEnabled", true.to_variant())]);
+        for (state, text, ui, link) in [(4u32, "Works", State::Active, Link::Done), (2, "Wants you to log in", State::Urgent, Link::Failed), (1, "No answer", State::Urgent, Link::Failed), (3, "No answer", State::Urgent, Link::Failed), (0, "Checking…", State::Other, Link::Busy)] {
+            change(&mut menu, ROOT, NM, &[("Connectivity", state.to_variant())]);
+            told(&mut menu);
+            let p = parts(&menu);
+            assert_eq!((p[2].text.as_deref(), p[2].state, p[2].link), (Some(text), ui, link), "connectivity {state}");
+        }
+        assert_eq!([0, 20, 40, 60, 90].map(strong), ["No signal", "Weak", "Fair", "Good", "Strong"]);
     }
 }

@@ -7,7 +7,9 @@ rfkill decides whether the adapter can be turned on. A test changes the rest wit
 or with Ask, when a device that nobody has picked wants something from the default agent, which is the first one, as in src/agent.c.
 Parameters: {"adapter": false} without one, {"powered": false} with one that is off, and {"hides": true} takes it off the bus
 while it is blocked, as some laptops do. {"scan": 700}: so long takes the start of a discovery,
-and {"set": 900} so long to change a property of the adapter"""
+and {"set": 900} so long to change a property of the adapter.
+For showing it to people: {"around": true} gives devices that are found a signal, which changes when somebody carries them,
+{"connect": 2500} is how long connecting takes, and {"battery": {"AA:00:00:00:00:02": 15}} connects these with that charge"""
 
 import os
 import re
@@ -50,7 +52,9 @@ DEVICES = {
     "BB:00:00:00:00:09": {"name": ("Überlanger Gerätename 🎧 " * 20).encode()[:246].decode(errors="ignore"), "icon": "audio-headset", "new": 0, "bonded": True, "fail": "br-connection-page-timeout"},
     "BB:00:00:00:00:0A": {"name": "Talkative Speaker of the Living Room", "icon": "audio-card", "new": 0, "bonded": True, "fail": "it failed for a reason that nobody has thought of, " * 6},
 }
-STATE = {"agents": {}, "scans": set(), "starting": set(), "scan": 0, "set": 250}
+# How they are heard in dBm, in steps of a second. One is brought next to the computer
+SIGNALS = {"BB:00:00:00:00:01": [-78, -70, -58, -44], "BB:00:00:00:00:02": [-62], "BB:00:00:00:00:03": [-84], "BB:00:00:00:00:04": [-66, -72, -80], "BB:00:00:00:00:05": [-90], "BB:00:00:00:00:06": [-74], "BB:00:00:00:00:07": [-88], "BB:00:00:00:00:08": [-60]}
+STATE = {"agents": {}, "around": False, "connect": 900, "scans": set(), "starting": set(), "scan": 0, "set": 250}
 
 
 def error(name, text):
@@ -104,7 +108,12 @@ def add_device(address):
     }
     props.update({"Name": about["name"]} if about["name"] else {})
     props.update({"Icon": about["icon"]} if about["icon"] else {})
+    if STATE["around"] and address in SIGNALS:
+        props["RSSI"] = dbus.Int16(SIGNALS[address][0])
     mockobject.objects["/"].AddObject(path_of(address), DEVICE, props, [], mock_class=Device)
+    if STATE["around"] and address in SIGNALS:
+        for n, signal in enumerate(SIGNALS[address][1:]):
+            later(1400 * (n + 1), lambda s=signal: the(address) and STATE["scans"] and the(address).UpdateProperties(DEVICE, {"RSSI": dbus.Int16(s)}))
     if about.get("battery") and about.get("connected"):
         the(address).AddProperty(BATTERY, "Percentage", dbus.Byte(about["battery"]))
     appear(path_of(address))
@@ -150,7 +159,7 @@ class Adapter(DBusMockObject):
         self.UpdateProperties(ADAPTER, {"Discovering": dbus.Boolean(True)})
         for address, about in DEVICES.items():
             if about.get("new") or about.get("gone"):
-                later(about.get("new") or 500, lambda a=address: STATE["scans"] and add_device(a))
+                later((about.get("new") or 500) * (3 if STATE["around"] else 1), lambda a=address: STATE["scans"] and add_device(a))
 
     def stop(self, sender):
         if sender in STATE["scans"]:
@@ -228,7 +237,7 @@ class Device(DBusMockObject):
                 self.join()
             return done()
 
-        later(about.get("slow", 900), connect)
+        later(about.get("slow", STATE["connect"]), connect)
 
     @dbus.service.method(DEVICE, in_signature="", out_signature="", async_callbacks=("done", "fail"))
     def Disconnect(self, done, fail):
@@ -402,6 +411,11 @@ def load(mock, parameters):
     if os.environ.get("DBUS_SYSTEM_BUS_ADDRESS", "").endswith("system_bus_socket") or "DBUS_SYSTEM_BUS_ADDRESS" not in os.environ:
         raise SystemExit("only on a private bus")
     mockobject.objects["/"] = mock
+    if parameters.get("around"):
+        DEVICES["BB:00:00:00:00:04"]["name"] = "Label Printer"
+    STATE.update(around=parameters.get("around", False), connect=parameters.get("connect", 900))
+    for address, percent in parameters.get("battery", {}).items():
+        DEVICES[address].update(battery=int(percent), connected=True)
     STATE.update(scan=parameters.get("scan", 0), set=parameters.get("set", 250))
     mock.AddObject("/org/bluez", "org.bluez.AgentManager1", {}, [], mock_class=Agents)
     if parameters.get("hides"):

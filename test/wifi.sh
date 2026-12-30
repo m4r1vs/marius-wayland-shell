@@ -91,6 +91,9 @@ part() {
   combo esc; nm '{"wifi": false}'; open; shot wifi-none; ok "no adapter" "$(state menu)" wifi
   combo esc; nm '{"empty": true}'; open; sleep 1.2; shot wifi-empty; combo esc; nm '{"managed": false}'; open; shot wifi-unmanaged; combo enter 0.6; did "no networks: there is still the last row" "set WirelessEnabled off"
 
+  # Internet connectivity check
+  nm '{"internet": true}'; open; shot wifi-online; join guest 1.8; shot wifi-portal; combo esc
+
   # What goes on without the window
   nm; notified >/dev/null; open; join guest 0.1; combo esc 1.8; ok "connected after the window is gone" "$(notified)" "Wi-Fi Connected to Guest"
   open; join nord; key "$bad_one"; combo enter 0.1; combo esc 1.8; ok "failed after the window is gone" "$(notified)" "Wi-Fi Failed to connect to Café Nord: Wrong password"; did "and not kept" "AddAndActivateConnection Café Nord,Delete Café Nord"
