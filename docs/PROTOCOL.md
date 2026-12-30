@@ -124,7 +124,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"view":{"id":"main","input":"query","placeholder":"Ask a Question…","hint":"Wolfram|Alpha first, then Computer · start with . to ask Computer directly"}}
 ```
 
-**A `body`** has a `caption` above, the `text`, a `detail` below, an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`), optional `parts` (several items side by side, each with an `icon`, `title`, `text`, `state` and `link` to the previous one: `none`, `open`, `busy`, `done`, `failed`), an optional `progress` line (`0..=1`, or negative while indeterminate), an optional `chart` (a `line` of `0..=1` points over time, `now` in `0..=1`, and labeled `marks`), optional diff `marks` (`added`, `removed` byte ranges in `text`), and an optional `before` body shown beside `text` for side-by-side comparison. The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. A text that is too long scrolls, and of more than 1000 lines or 20 000 characters only the first are drawn. It cannot be selected, and as everything it is plain text:
+**A `body`** has a `caption` above, the `text`, a `detail` below, an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`), optional `parts` (several items side by side, each with an `icon`, `title`, `text`, `state` and `link` to the previous one: `none`, `open`, `busy`, `done`, `failed`), an optional `progress` line (`0..=1`, or negative while indeterminate), an optional `chart` (a `line` of `0..=1` points over time, `now` in `0..=1`, and labeled `marks`), optional diff `marks` (`added`, `removed` byte ranges in `text`), an optional `before` body shown beside `text` for side-by-side comparison, and optional `markdown: true` (rendered with the shared native GTK4 editorial Markdown renderer, with optional allowlisted `images` map for local files). The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. Plain text that is too long scrolls, and of more than 1000 lines or 20 000 characters only the first are drawn:
 
 ```json
 {"view":{"id":"q3","parent":"main","input":"query","body":{"caption":"distance to the moon","text":"384 400 km","detail":"Wolfram|Alpha"}}}
@@ -224,4 +224,4 @@ With `--other LABEL` typed text can be chosen too. `--json` prints one line, `{"
 
 ## Not final
 
-Markdown in `text`, `title`, `refresh` and `lock` are in the types, but the shell does not do them yet. Notifications and the bar get their messages when they are built; notifications themselves stay on D-Bus, where all programs send them.
+`title`, `refresh` and `lock` are in the types, but the shell does not do them yet. Notifications and the bar get their messages when they are built; notifications themselves stay on D-Bus, where all programs send them.
