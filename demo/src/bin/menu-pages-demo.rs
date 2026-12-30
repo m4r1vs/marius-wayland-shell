@@ -121,6 +121,9 @@ const PAGES: &[(&str, &str)] = &[
     ("shortcut", r#"
 {"view": {"id": "main", "placeholder": "Filter…"}}
 {"rows": [{"id": "recent:alpha", "title": "Alpha", "section": "Recent", "state": ["shortcut"]}, {"id": "alpha", "title": "Alpha", "section": "All"}, {"id": "beta", "title": "Beta", "section": "All"}]}"#),
+    ("preview", r#"
+{"view": {"id": "main", "preview": true, "placeholder": "Merge Requests…", "icon": {"name": "code"}}}
+{"rows": [{"id": "mr:1", "title": "Refactor theme tokens", "subtitle": "ui · !42", "steps": [{"state": "done", "label": "build"}, {"state": "done", "label": "test"}, {"state": "failed", "label": "lint"}]}, {"id": "mr:2", "title": "Add battery telemetry", "subtitle": "sys · !43", "steps": [{"state": "done", "label": "build"}, {"state": "running", "label": "test"}, {"state": "waiting", "label": "deploy"}]}]}"#),
     ("icons", ""),
 ];
 
@@ -208,6 +211,37 @@ fn main() {
                 }),
                 ..Default::default()
             })));
+        }
+        if let (FromShell::Select(sel), "preview") = (&event, page) {
+            match sel.id.as_str() {
+                "mr:2" => send(ToShell::Preview(Box::new(Preview {
+                    id: "mr:2".into(),
+                    caption: Some("Pipeline #89 · Running".into()),
+                    title: Some("Add battery telemetry".into()),
+                    facts: vec![Fact { icon: None, label: Some("Branch".into()), value: "feat/battery".into() }],
+                    entries: vec![
+                        Entry { title: "build".into(), state: Progress::Done, hint: Some("0:28".into()), since: None, section: Some("Build".into()) },
+                        Entry { title: "unit-tests".into(), state: Progress::Running, hint: Some("0:12".into()), since: None, section: Some("Test".into()) },
+                        Entry { title: "deploy".into(), state: Progress::Waiting, hint: None, since: None, section: Some("Deploy".into()) },
+                    ],
+                    ..Default::default()
+                }))),
+                _ => send(ToShell::Preview(Box::new(Preview {
+                    id: "mr:1".into(),
+                    caption: Some("Pipeline #88 · Failed".into()),
+                    title: Some("Refactor theme tokens".into()),
+                    facts: vec![Fact { icon: None, label: Some("Branch".into()), value: "theme-tokens".into() }, Fact { icon: Icon::name("checked"), label: None, value: "2 of 3 passed".into() }],
+                    entries: vec![
+                        Entry { title: "build".into(), state: Progress::Done, hint: Some("0:31".into()), since: None, section: Some("Build".into()) },
+                        Entry { title: "test".into(), state: Progress::Done, hint: Some("1:05".into()), since: None, section: Some("Test".into()) },
+                        Entry { title: "lint".into(), state: Progress::Failed, hint: Some("0:14".into()), since: None, section: Some("Test".into()) },
+                    ],
+                    text: Some("$ cargo clippy -- -D warnings\nerror: unused variable `accent`\n  --> src/theme.rs:14:9\n".into()),
+                    mono: true,
+                    find: vec!["unused".into()],
+                    ..Default::default()
+                }))),
+            };
         }
         // Two pages, opened on the second one
         if let (FromShell::Back(_), "direct") = (&event, page) { say(r#"{"view": {"id": "main", "placeholder": "All Devices…"}}"#); say(r#"{"set": [{"id": "in", "title": "A Device"}]}"#) }

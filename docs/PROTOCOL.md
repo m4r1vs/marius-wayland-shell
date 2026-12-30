@@ -30,7 +30,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `lock` | there is no message to unlock, on purpose |
 
 ```json
-{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons", "level", "parts", "scan", "slider", "progress", "colors", "follow", "chart", "marks", "before", "shortcut"]}}
+{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons", "level", "parts", "scan", "slider", "progress", "colors", "follow", "chart", "marks", "before", "shortcut", "preview", "steps", "markdown"]}}
 {"closed": {"reason": "picked"}}
 {"states": {"locked": false, "dnd": true, "menu": "bluetooth"}}
 {"ok": {}}
@@ -94,7 +94,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `multi` | Tab marks rows. Everywhere it goes to the next one, and Shift+Tab to the one before |
 | `empty` | shown if the page has no rows at all. Nothing is shown if there are some and none of them matches |
 | `select` | the row to select. If it is not there yet, as soon as it comes, unless the user has moved meanwhile |
-| `busy`, `scan`, `follow`, `actions` | progress, scanning waves around the search icon, send `select` as selection moves, actions for all rows without their own |
+| `busy`, `scan`, `follow`, `preview`, `actions` | progress, scanning waves around the search icon, send `select` as selection moves, preview pane beside the list (implies `follow` with throttling), actions for all rows without their own |
 | `status` | something worth knowing on the right of the search field, such as `2 connected`. Nothing if it is not set |
 | `body` | a block to read above the rows, see below |
 | `title`, `text`, `placeholder`, `icon` | content. `icon` is in the field, a `path` in its full height |
@@ -144,6 +144,15 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"row":{"id":"desk","title":"Desk Lamp","icon":{"name":"light-on","colors":["#ffd27d","#ff8a4c"]},"slider":{"value":60.0,"unit":"%","least":"Off","label":"Brightness"}}}
 {"row":{"id":"file:1","title":"notes.pdf","progress":0.6}}
 {"slide":{"view":"room","id":"desk","value":75.0,"done":true}}
+```
+
+**Preview pane and pipeline steps.** With `preview: true` on a `view`, the shell widens to show a pane beside the list (when the monitor has room) and sends `select` events as the selection changes, throttled while a key is held. The back end replies with `preview` (`caption`, `title`, `facts`, `image`, `entries`, `text`, `markdown`, `mono`, `find`, `images`). `images` is an explicit allowlist mapping Markdown image references to local file paths; the shell never reads unlisted paths or fetches network URLs. `Alt+D` and `Alt+U` scroll the preview pane. A row may also carry `steps` (small status shapes for pipeline stages) and `entries` in a preview show live job status and elapsed time:
+
+```json
+{"view":{"id":"mrs","preview":true,"placeholder":"Merge Requests…"}}
+{"row":{"id":"mr:1","title":"Fix build","subtitle":"app · !12","steps":[{"state":"done","label":"build"},{"state":"running","label":"test"},{"state":"failed","label":"lint"}]}}
+{"preview":{"id":"mr:1","caption":"Pipeline #42","title":"Fix build","facts":[{"label":"Branch","value":"fix-build"}],"entries":[{"title":"build","state":"done","hint":"0:32","section":"Build"},{"title":"lint","state":"failed","hint":"0:14","section":"Test"}],"text":"error: unused variable","mono":true,"find":["unused"]}}
+{"view":{"id":"answer","layout":"text","input":"none","body":{"caption":"Answer","text":"# Hello\n\nWith **Markdown** and `code`.","markdown":true}}}
 ```
 
 **Text that is no row.** Without `when`, `other` runs if nothing matches. With `always` the text is a row of its own after those that match, with `label` as its hint, and Ctrl+Enter picks it whatever is selected. With `number` that row comes first if the text is a number such as `10`, `-3`, `2.5` or `45 %`; other text is as without `when`. The `pick` has an empty `id`, the action's `id` and the text in `query`:

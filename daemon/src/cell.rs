@@ -1,8 +1,8 @@
 //! The widgets of one row. They are used again for other rows.
-use crate::{blob::{Blob, Shape}, meter::{Meter, MeterKind, Ring, Signal}, photo::Photo, spring::*, stage::Rect};
+use crate::{blob::{Blob, Shape}, meter::{Meter, MeterKind, Ring, Signal}, photo::Photo, spring::*, stage::Rect, steps::Steps};
 use gtk4::{Widget, gdk, gdk_pixbuf, gio, glib, graphene, prelude::*};
 use protocol::{Form, Icon, Row, Slider, State};
-use std::{cell::{OnceCell, RefCell}, collections::HashMap, path::PathBuf, sync::LazyLock};
+use std::{cell::{OnceCell, RefCell}, collections::HashMap, path::{Path, PathBuf}, sync::LazyLock};
 
 pub fn glyph(name: &str) -> &'static str {
     static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("icons.json")).expect("icons"));
@@ -68,6 +68,9 @@ struct More {
     value: Option<gtk4::Label>,
     /// Only made for the first row that needs one
     pin: OnceCell<gtk4::Label>,
+    steps: OnceCell<Steps>,
+    /// What is below the title, with the steps at its end
+    second: gtk4::Box,
     spinner: OnceCell<Blob>,
     /// Around the icon, in its place, and at the end of the row
     ring: OnceCell<Ring>,
@@ -160,7 +163,11 @@ impl Cell {
             whole.add_overlay(&texts);
             root.append(&whole);
         } else { root.append(&texts) }
-        let (title, subtitle) = (label("title", &texts), label("subtitle", &texts));
+        let title = label("title", &texts);
+        let second = gtk4::Box::builder().spacing(10).build();
+        texts.append(&second);
+        let subtitle = label("subtitle", &second);
+        if tile || button || kind == Kind::Picture { second.set_halign(gtk4::Align::Center) } else { subtitle.set_hexpand(true) }
         let hint = label("hint", if tile || button { &texts } else { &root });
         if tile || button || kind == Kind::Picture {
             for l in [&title, &subtitle, &hint] { l.set_halign(gtk4::Align::Center) }
@@ -171,7 +178,7 @@ impl Cell {
             root, kind, at: Rect::default(), off: [still; 2], version: u64::MAX, sign, busy: false,
             more: Some(More {
                 blob, icon, mark, texts, title, subtitle, hint, frame, leaf, picture, value,
-                pin: OnceCell::new(), spinner: OnceCell::new(), ring: OnceCell::new(), signal: OnceCell::new(),
+                pin: OnceCell::new(), steps: OnceCell::new(), second, spinner: OnceCell::new(), ring: OnceCell::new(), signal: OnceCell::new(),
                 end: OnceCell::new(), ringed: Default::default(), slider: OnceCell::new(), line: OnceCell::new(),
             }),
         }
@@ -249,15 +256,17 @@ impl Cell {
         leaf.set_turned(turned);
     }
 
-    /// Turns the spinner of a row that is busy
+    /// Turns the spinner or running steps of a row that is busy
     pub fn turn(&self, turn: f64) {
-        if let Some(spinner) = self.more.as_ref().and_then(|more| more.spinner.get()) { spinner.set_shape(Shape { turn, ..SPINNER }, false) }
+        let Some(more) = &self.more else { return };
+        if let Some(spinner) = more.spinner.get() { spinner.set_shape(Shape { turn, ..SPINNER }, false) }
+        if let Some(steps) = more.steps.get() { steps.turn(turn) }
     }
 
     pub fn bind(&mut self, row: &Row, look: Look, images: &Images) {
         let Look { lines, below, marked, moves, held, .. } = look;
         let has = |state: State| row.state.contains(&state);
-        self.busy = has(State::Busy);
+        let busy = has(State::Busy);
         let text = |label: &gtk4::Label, text: Option<&str>| { label.set_visible(text.is_some_and(|t| !t.is_empty())); label.set_text(text.unwrap_or_default()) };
         for (class, on) in [("active", has(State::Active)), ("urgent", has(State::Urgent)), ("disabled", has(State::Disabled)), ("quiet", has(State::Quiet)), ("marked", marked)] {
             if on { self.root.add_css_class(class) } else { self.root.remove_css_class(class) }
@@ -300,7 +309,11 @@ impl Cell {
         } else if let Some(line) = more.line.get() { line.set_visible(false) }
         if has(State::Pinned) { more.pin.get_or_init(|| { let pin = gtk4::Label::builder().label(glyph("pin")).css_classes(["pin"]).build(); beside(&more.title, &pin); pin }); }
         if let Some(pin) = more.pin.get() { pin.set_visible(has(State::Pinned)) }
-        if self.busy {
+        if !row.steps.is_empty() { more.steps.get_or_init(|| { let steps = Steps::new(); more.second.append(&steps.root); steps }); }
+        if let Some(steps) = more.steps.get() { steps.set(&row.steps, moves) }
+        self.busy = busy || more.steps.get().is_some_and(Steps::running);
+        more.second.set_visible(more.subtitle.get_visible() || !row.steps.is_empty());
+        if busy {
             more.spinner.get_or_init(|| {
                 let spinner = Blob::new(SPINNER);
                 spinner.set_size_request(16, 16);
@@ -316,8 +329,8 @@ impl Cell {
                 spinner
             });
         }
-        if let Some(spinner) = more.spinner.get() { spinner.set_visible(self.busy) }
-        more.mark.set_visible(row.icon.is_some() && match self.kind { Kind::Picture => image.is_none() && !self.busy, Kind::Card => !self.busy, _ => true });
+        if let Some(spinner) = more.spinner.get() { spinner.set_visible(busy) }
+        more.mark.set_visible(row.icon.is_some() && match self.kind { Kind::Picture => image.is_none() && !busy, Kind::Card => !busy, _ => true });
         let side = if self.kind == Kind::Tile { 84 } else { 60 };
         if !matches!(self.kind, Kind::Button | Kind::Answer) { more.blob.set_size_request(side, side) }
         let ringed = level.is_some_and(|l| l.form == Form::Ring) && matches!(self.kind, Kind::Row | Kind::Tile);
@@ -449,20 +462,23 @@ fn draw(to: &gtk4::Picture, drawn: Option<&(gdk::Paintable, Behind)>) {
 }
 
 /// Scaled down in threads. Only for as long as the window is open
+type ImageKey = (PathBuf, Option<(i32, i32)>);
 #[derive(Default, Clone)]
-pub struct Images(std::rc::Rc<RefCell<HashMap<PathBuf, Loaded>>>);
+pub struct Images(std::rc::Rc<RefCell<HashMap<ImageKey, Loaded>>>);
 
 impl Images {
     pub fn clear(&self) { self.0.borrow_mut().clear() }
-    fn show(&self, path: &PathBuf, to: &gtk4::Picture, tile: Option<(i32, i32)>) {
+    pub fn show(&self, path: &Path, to: &gtk4::Picture, tile: Option<(i32, i32)>) {
         to.set_widget_name(&path.to_string_lossy());
-        match self.0.borrow_mut().get_mut(path) {
+        // The same file can be there in two sizes, in a row and beside the list
+        let key = (path.to_path_buf(), tile);
+        match self.0.borrow_mut().get_mut(&key) {
             Some(Loaded::Ready(drawn)) => return draw(to, drawn.as_ref()),
             Some(Loaded::Waiting(all)) => { draw(to, None); return all.push(to.downgrade()) }
             None => draw(to, None),
         }
-        self.0.borrow_mut().insert(path.clone(), Loaded::Waiting(vec![to.downgrade()]));
-        let (this, path, frame) = (self.clone(), path.clone(), tile.unwrap_or((WIDTH, HEIGHT)));
+        self.0.borrow_mut().insert(key, Loaded::Waiting(vec![to.downgrade()]));
+        let (this, path, frame) = (self.clone(), path.to_path_buf(), tile.unwrap_or((WIDTH, HEIGHT)));
         glib::spawn_future_local(async move {
             let file = path.clone();
             // The texture is made from plain bytes, a Pixbuf cannot leave its thread
@@ -477,7 +493,7 @@ impl Images {
                 snapshot.append_texture(&texture, &graphene::Rect::new(x as f32, y as f32, width as f32, height as f32));
                 Some((snapshot.to_paintable(Some(&graphene::Size::new(frame.0 as f32, frame.1 as f32)))?, behind))
             });
-            let Some(entry) = this.0.borrow_mut().insert(path.clone(), Loaded::Ready(drawn.clone())) else { this.0.borrow_mut().remove(&path); return };
+            let Some(entry) = this.0.borrow_mut().insert((path.clone(), tile), Loaded::Ready(drawn.clone())) else { this.0.borrow_mut().remove(&(path, tile)); return };
             if let Loaded::Waiting(all) = entry {
                 // One that shows another row by now has another name
                 for to in all.iter().filter_map(|w| w.upgrade()).filter(|to| *to.widget_name() == *path.to_string_lossy()) { draw(&to, drawn.as_ref()) }

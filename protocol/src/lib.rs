@@ -5,11 +5,12 @@ use std::{collections::BTreeMap, env, io::{self, BufRead, Write}, os::unix::net:
 
 pub const VERSION: u32 = 1;
 /// What this version of the shell can show, for `opened`
-pub const FEATURES: [&str; 30] = [
+pub const FEATURES: [&str; 33] = [
     "list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body",
     "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons",
     "level", "parts", "scan", "slider", "progress", "colors",
     "follow", "chart", "marks", "before", "shortcut",
+    "preview", "steps", "markdown",
 ];
 /// A longer line ends the connection
 pub const MAX_LINE: usize = 1 << 20;
@@ -56,6 +57,8 @@ word! {
     Form { Ring, Signal }
     /// What is between two parts of a body: nothing, no connection, one that is made, one that is there, one that did not work
     Link { None, Open, Busy, Done, Failed }
+    /// The state of a step in a pipeline or an entry in a preview
+    Progress { Waiting, Running, Done, Failed, Warning, Skipped, Manual }
     Reason { Error, Picked, Cancelled, Replaced, Locked, Unsupported }
 }
 
@@ -66,14 +69,40 @@ message! {
     /// A block to read, above the rows.
     /// `marks` are parts of the text that were added or removed, `before` has another `text` with its
     /// `caption` on the left of this one to compare both, and `chart` draws a line over time below the text.
+    /// With `markdown`, `text` is rendered with the shared editorial Markdown renderer; `images` is the explicit
+    /// allowlist of local image files referenced by Markdown image destinations.
     Body {
         caption: Option<String>, text: Option<String>, detail: Option<String>, icon: Option<Icon>, state: State, size: Size, mono: bool,
+        markdown: bool,
+        find: Vec<String>,
+        images: BTreeMap<String, PathBuf>,
         parts: Vec<Part>,
         /// From 0 to 1, or less than 0 if nobody knows how much there is
         progress: Option<f64>,
         chart: Option<Chart>,
         marks: Vec<Marked>,
         before: Option<Box<Body>>,
+    }
+    /// One stage of a pipeline, shown as a small shape on a row
+    Step { state: Progress, label: Option<String> }
+    /// A short piece of metadata shown as a chip at the top of a preview
+    Fact { icon: Option<Icon>, label: Option<String>, value: String }
+    /// A line with a state in a preview, such as a job of a pipeline
+    Entry { title: String, state: Progress, hint: Option<String>, /** Seconds since 1970 while it is running */ since: Option<f64>, section: Option<String> }
+    /// What is shown beside the list for the selected row.
+    /// `images` is the explicit allowlist of local image paths that Markdown may display.
+    Preview {
+        id: String,
+        caption: Option<String>,
+        title: Option<String>,
+        facts: Vec<Fact>,
+        image: Option<PathBuf>,
+        entries: Vec<Entry>,
+        text: Option<String>,
+        markdown: bool,
+        mono: bool,
+        find: Vec<String>,
+        images: BTreeMap<String, PathBuf>,
     }
     /// From one byte of the text up to another
     Marked { from: usize, to: usize, mark: Mark }
@@ -101,6 +130,8 @@ message! {
         scan: bool,
         /// The back end wants to hear which row is selected
         follow: bool,
+        /// Shows a preview pane beside the list and implies `follow` (throttled while a key is held)
+        preview: bool,
         /// Replaces what is typed, `""` too. Without it the text stays
         query: Option<String>,
         title: Option<String>, text: Option<String>, body: Option<Body>, placeholder: Option<String>, hint: Option<String>, other: Option<Other>, status: Option<String>, empty: Option<String>,
@@ -114,12 +145,13 @@ message! {
         slider: Option<Slider>,
         /// From 0 to 1, or less than 0 if nobody knows how much there is
         progress: Option<f64>,
+        steps: Vec<Step>,
     }
     /// Only what changes. An empty string or list removes something
     Update {
         id: String, title: Option<String>, subtitle: Option<String>, hint: Option<String>, value: Option<String>,
         icon: Option<Icon>, image: Option<PathBuf>, state: Option<Vec<State>>, actions: Option<Vec<Action>>,
-        level: Option<Level>, slider: Option<Slider>, progress: Option<f64>,
+        level: Option<Level>, slider: Option<Slider>, progress: Option<f64>, steps: Option<Vec<Step>>,
     }
     Menu { v: u32, name: String, args: Vec<String>, env: BTreeMap<String, String>, cwd: Option<PathBuf>, pid: Option<u32> }
     Open { v: u32, view: Option<View> }
@@ -150,7 +182,7 @@ pub enum Request { Menu(Menu), Open(Open), Get(Empty), Watch(Empty), Refresh(Ref
 /// From a back end
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum ToShell { View(Box<View>), Row(Row), Rows(Vec<Row>), Set(Vec<Row>), Update(Update), Remove(Vec<String>), Clear(Empty), Done(Empty), Error(Failure), Note(Note), Close(Empty) }
+pub enum ToShell { View(Box<View>), Row(Row), Rows(Vec<Row>), Set(Vec<Row>), Update(Update), Remove(Vec<String>), Clear(Empty), Done(Empty), Error(Failure), Note(Note), Preview(Box<Preview>), Close(Empty) }
 
 /// To a back end or a client
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -211,6 +243,7 @@ impl Row {
         if new.level.is_some() { self.level = new.level }
         if new.slider.is_some() { self.slider = new.slider }
         if new.progress.is_some() { self.progress = new.progress }
+        if let Some(steps) = new.steps { self.steps = steps }
     }
 }
 

@@ -1,5 +1,5 @@
 //! The window of all menus. It exists once and shows what the current session sends.
-use crate::{blob::{Blob, Shape}, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, BUTTON, Cell as RowCell, HEIGHT, INSIDE, Images, Kind, Look, glyph}, server::{self, Given}, spring::*, stage::{Rect, Stage}};
+use crate::{blob::{Blob, Shape}, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, BUTTON, Cell as RowCell, HEIGHT, INSIDE, Images, Kind, Look, glyph}, pane::Pane, server::{self, Given}, spring::*, stage::{Rect, Stage}};
 use async_channel::Sender;
 use gtk4::{gdk, gio, glib, graphene, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer as Shell, LayerShell};
@@ -37,6 +37,12 @@ const HEAD: f64 = 32.0;
 const APART: f64 = 8.0;
 /// Keys of the selected row
 const FOOTER: i32 = 36;
+/// The list beside a preview. The preview gets the rest, and is left out where that is less than this
+const LIST: f64 = 440.0;
+const LEAST: f64 = 360.0;
+/// Between two rows that a back end hears of while a key is held, and fallback wait before first preview
+const PEEK: i64 = 90_000;
+const FIRST_PEEK: Duration = Duration::from_millis(220);
 const NOTE: Duration = Duration::from_millis(2500);
 /// Lines and characters of an error, which can be all that a program has said
 const NOTE_MOST: (usize, usize) = (12, 1200);
@@ -122,6 +128,8 @@ struct Model {
     confirm: Option<(String, Action)>,
     /// The view and the row that the back end has heard of last, if it follows the selection
     told: Option<(String, String)>,
+    peeked_at: i64,
+    peek: Option<glib::SourceId>,
     /// The page that the menu has opened with, before the user did anything. There Esc closes the window
     entry: String,
     acted: bool,
@@ -169,6 +177,7 @@ pub struct Picker {
     panel: gtk4::Box,
     body: Block,
     stage: Stage,
+    pane: Rc<Pane>,
     heads: RefCell<Vec<gtk4::Label>>,
     footer: gtk4::Box,
     chips: Vec<Chip>,
@@ -252,6 +261,11 @@ impl Picker {
             .ellipsize(gtk4::pango::EllipsizeMode::End).build();
         stage.add(&ruler);
         ruler.set_child_visible(false);
+        let images = Images::default();
+        let pane = Pane::new(images.clone());
+        let both = gtk4::Box::builder().spacing(PAD as i32).build();
+        both.append(&stage);
+        both.append(&pane.root);
         let panel = gtk4::Box::builder().css_classes(["panel"]).orientation(gtk4::Orientation::Vertical).build();
         let body = Block::new();
         let footer = gtk4::Box::builder().css_classes(["footer"]).spacing(8).halign(gtk4::Align::End).height_request(FOOTER).visible(false).build();
@@ -263,7 +277,7 @@ impl Picker {
             chip
         }).collect();
         let moves = chips.remove(0);
-        for w in [note.upcast_ref::<gtk4::Widget>(), body.root.upcast_ref(), stage.upcast_ref(), footer.upcast_ref()] { panel.append(w) }
+        for w in [note.upcast_ref::<gtk4::Widget>(), body.root.upcast_ref(), both.upcast_ref(), footer.upcast_ref()] { panel.append(w) }
         let content = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(PAD as i32).build();
         content.append(&search);
         content.append(&panel);
@@ -279,11 +293,11 @@ impl Picker {
         let still = |kind| Spring::new(0.0, kind);
         let model = Model {
             session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, told: None, entry: String::new(), acted: false, left: None, error: None, note: None,
+            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, told: None, peeked_at: 0, peek: None, entry: String::new(), acted: false, left: None, error: None, note: None,
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), waves: still(motion().default), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, wave: 0.0, arrived: HashSet::new(), typed: 0, pointer: None, slid: None, grab: None, held: false, asked: 0, frames: vec![],
         };
-        let picker = Rc::new(Self { window, canvas, content, search, icon, cookie, sign, portrait, text, hint, status, note, panel, body, stage, heads: RefCell::default(), footer, chips, moves, ruler, images: Images::default(), held: Cell::default(), model: RefCell::new(model) });
+        let picker = Rc::new(Self { window, canvas, content, search, icon, cookie, sign, portrait, text, hint, status, note, panel, body, stage, pane, heads: RefCell::default(), footer, chips, moves, ruler, images, held: Cell::default(), model: RefCell::new(model) });
         picker.connect();
         if !animated() { picker.window.add_css_class("still") }
         // Styles, fonts and the first widgets are loaded now and not when it opens
@@ -353,6 +367,13 @@ impl Picker {
                 let now = glib::monotonic_time();
                 if m.asked == 0 || !m.open || now - m.asked > 800_000 { return }
                 if let Some(timings) = clock.current_timings() { m.frames.push((now, timings)) }
+                if m.frames.len() == 2 && m.view.preview {
+                    let this = this.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(timer) = this.model.borrow_mut().peek.take() { timer.remove() }
+                        this.tell_selected();
+                    });
+                }
             }));
         }));
     }
@@ -377,7 +398,8 @@ impl Picker {
             m.session = Session { id, name: name.clone(), given, to: Some(to.clone()), done: false };
             m.pages.clear();
             m.fresh = true;
-            m.told = None;
+            (m.told, m.peeked_at) = (None, 0);
+            if let Some(timer) = m.peek.take() { timer.remove() }
             (m.acted, m.left) = (false, None);
             m.frames.clear();
             m.asked = asked;
@@ -435,6 +457,11 @@ impl Picker {
             ToShell::Error(error) if error.text.is_empty() => { self.model.borrow_mut().error = None; self.refresh() }
             ToShell::Error(error) => { self.forget_note(); self.model.borrow_mut().give_back(); { let mut m = self.model.borrow_mut(); m.error = Some(error.text); (m.view.busy, m.view.scan) = (false, false); } self.ready() }
             ToShell::Note(note) => self.tell_user(note.text),
+            // One for a row that is not selected any more came too late
+            ToShell::Preview(preview) => {
+                let here = { let m = self.model.borrow(); m.view.preview && m.selected.as_ref() == Some(&preview.id) };
+                if here { self.pane.show(*preview) }
+            }
             ToShell::Close(_) => self.close(Reason::Picked),
         }
     }
@@ -477,7 +504,8 @@ impl Picker {
                 m.error = None;
                 let saved = m.pages.remove(&view.id).unwrap_or_default();
                 m.want = saved.id;
-                (m.moved, m.stepped, m.told) = (false, false, None);
+                (m.moved, m.stepped, m.told, m.peeked_at) = (false, false, None, 0);
+                if let Some(timer) = m.peek.take() { timer.remove() }
                 m.motion.scroll.jump(0.0);
                 saved.query
             };
@@ -562,18 +590,44 @@ impl Picker {
         if let (Some(to), false) = (&m.session.to, m.session.done) { let _ = to.try_send(message); }
     }
 
-    /// For a page that follows the selection
-    fn tell_selected(&self) {
-        let select = {
+    /// For a page with `follow` or `preview`. Previews wait for the first two frames and throttle held keys
+    fn tell_selected(self: &Rc<Self>) {
+        let this = self;
+        let (select, clear_pane) = {
             let mut m = self.model.borrow_mut();
-            if !m.view.follow || !m.open { return }
-            let id = m.selected.clone().filter(|_| !m.shown.is_empty()).filter(|id| id != OTHER).unwrap_or_default();
+            if (!m.view.follow && !m.view.preview) || !m.open || m.session.done { return }
+            let preview = m.view.preview;
+            if preview {
+                if m.hold.is_some() || m.peek.is_some() { return }
+                // The window comes first. A preview would be made before its first frame otherwise
+                if m.frames.len() < 2 && glib::monotonic_time() - m.asked < 500_000 {
+                    m.peek = Some(glib::timeout_add_local_once(FIRST_PEEK, glib::clone!(#[weak] this, move || {
+                        this.model.borrow_mut().peek = None;
+                        this.tell_selected();
+                    })));
+                    return;
+                }
+            }
+            let id = m.selected.clone().filter(|_| !m.shown.is_empty()).filter(|id| id != OTHER && m.index.contains_key(id)).unwrap_or_default();
             let now = Some((m.view.id.clone(), id.clone()));
             if m.told == now { return }
+            if preview {
+                let wait = PEEK - (glib::monotonic_time() - m.peeked_at);
+                if wait > 0 {
+                    m.peek = Some(glib::timeout_add_local_once(Duration::from_micros(wait as u64), glib::clone!(#[weak] this, move || {
+                        this.model.borrow_mut().peek = None;
+                        this.tell_selected();
+                    })));
+                    return;
+                }
+                m.peeked_at = glib::monotonic_time();
+            }
             m.told = now;
-            Select { view: m.view.id.clone(), id }
+            let view = m.view.id.clone();
+            if preview && id.is_empty() { (None, true) } else { (Some(Select { view, id }), false) }
         };
-        self.tell(FromShell::Select(select));
+        if clear_pane { self.pane.clear() }
+        if let Some(select) = select { self.tell(FromShell::Select(select)) }
     }
 
     fn typed(self: &Rc<Self>) {
@@ -650,6 +704,9 @@ impl Picker {
             Key::y if vi => self.leaf(false),
             Key::Page_Down => self.leaf(true),
             Key::Page_Up => self.leaf(false),
+            // Not with Ctrl, which empties the field
+            Key::d if mods == gdk::ModifierType::ALT_MASK && self.pane.leaf(true) => {}
+            Key::u if mods == gdk::ModifierType::ALT_MASK && self.pane.leaf(false) => {}
             // The cursor in the text first, and the selection if it cannot go further or is what was moved last
             Key::Right if columns > 1 && (stepped || self.text.position() >= self.text.text().chars().count() as i32) => self.step(1),
             Key::Left if columns > 1 && (stepped || self.text.position() == 0) => self.step(-1),
@@ -1078,7 +1135,7 @@ impl Picker {
             let m = &mut *guard;
             let (width, inside) = m.wide();
             let field = if self.hint.get_visible() { SEARCH_HINT } else { SEARCH };
-            m.room = (m.monitor.1 - self.canvas.top(m.monitor.1) - field - if m.grid() { 4 } else { 3 } * PAD as i32 - self.others(inside as i32) - EDGE) as f64;
+            m.room = (m.monitor.1 - self.canvas.top(m.monitor.1) - field - if m.grid() { 4 } else { 3 } * PAD as i32 - self.others(width - 2 * PAD as i32) - EDGE) as f64;
             self.content.set_width_request(width);
             m.width = inside;
             m.wheel = false;
@@ -1086,7 +1143,10 @@ impl Picker {
             m.lay_out();
             m.follow();
             self.settle(m);
-            m.motion.height.target = m.places.last().map_or(0.0, |r| r.y + r.h).min(m.tall());
+            // Beside a preview the list does not become lower with fewer rows
+            m.motion.height.target = if m.pane().is_some() && !m.shown.is_empty() { m.tall() } else { m.places.last().map_or(0.0, |r| r.y + r.h).min(m.tall()) };
+            if let Some(width) = m.pane() { self.pane.set_width(width as i32) }
+            self.pane.root.set_visible(m.pane().is_some());
         }
         self.moving();
         self.tell_selected();
@@ -1158,8 +1218,9 @@ impl Picker {
                     going = true;
                 }
                 this.cookie.set_waves(m.wave, m.motion.waves.value.clamp(0.0, 1.0));
-                if m.open && animated() && m.cells.values().any(|c| c.busy) {
+                if m.open && animated() && (m.cells.values().any(|c| c.busy) || this.pane.running()) {
                     m.spin += dt * 2.4;
+                    this.pane.turn(m.spin);
                     for cell in m.cells.values().filter(|c| c.busy) { cell.turn(m.spin) }
                     going = true;
                 }
@@ -1239,6 +1300,8 @@ impl Picker {
             m.heads.clear();
             m.selected = None;
             m.want = None;
+            m.told = None;
+            if let Some(timer) = m.peek.take() { timer.remove() }
             m.forget_slide();
             let cells: Vec<RowCell> = m.cells.drain().map(|(_, c)| c).collect();
             for mut cell in cells { cell.root.set_visible(false); cell.bind(&Row::default(), Look { lines: 1, ..Default::default() }, &self.images); m.spare.push(cell) }
@@ -1251,7 +1314,7 @@ impl Picker {
         }
         let ends = hide.then(|| m.motion.fade.jump(0.0));
         drop((guard, labels));
-        if ends.is_some() { self.body.show(None); self.stage.place(0.0, vec![]); self.text.set_text(""); self.model.borrow_mut().changing = false; self.window.set_visible(false) }
+        if ends.is_some() { self.body.show(None); self.pane.clear(); self.stage.place(0.0, vec![]); self.text.set_text(""); self.model.borrow_mut().changing = false; self.window.set_visible(false) }
     }
 
     /// Times since the request came in, of the frames that the compositor says it has shown
@@ -1506,6 +1569,7 @@ impl Model {
     fn wide(&self) -> (i32, f64) {
         let most = self.monitor.0 - 2 * EDGE;
         if self.grid() { return (836, 796.0) }
+        if self.pane().is_some() { return (WIDEST.min(most), LIST) }
         let w = if self.view.width == Width::Wide { WIDEST } else if self.view.lines > 1 && self.view.layout != Layout::Tiles { WIDE } else { 760 }.min(most);
         let w = match (self.view.layout, self.columns() as i32) {
             (Layout::Buttons, ..=2) => NARROW.min(most),
@@ -1515,6 +1579,8 @@ impl Model {
         };
         (w, w as f64 - 2.0 * if self.pictures { FRAME } else { PAD })
     }
+    /// How wide the preview is, if there is one and room for it
+    fn pane(&self) -> Option<f64> { Some((WIDEST.min(self.monitor.0 - 2 * EDGE)) as f64 - 3.0 * PAD - LIST).filter(|w| self.view.preview && *w >= LEAST) }
     fn row(&self) -> f64 { if self.view.layout == Layout::Buttons { if self.columns() > 2 { BUTTON } else { ANSWER } } else if self.grid() { CELL } else if self.pictures { self.picture().1 as f64 + CAPTION } else { ROW } }
     /// The rows that are visible at once. Those with a fixed height are never cut
     fn tall(&self) -> f64 {
@@ -1578,7 +1644,7 @@ mod tests {
         let still = || Spring::new(0.0, EFFECTS);
         let mut m = Model {
             session: Session::default(), view: View { input: Input::Query, ..Default::default() }, items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: (0, 0), room: 0.0, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, told: None, entry: String::new(), acted: false, left: None, error: None, note: None,
+            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: (0, 0), room: 0.0, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, told: None, peeked_at: 0, peek: None, entry: String::new(), acted: false, left: None, error: None, note: None,
             motion: Motion { fade: still(), height: still(), scroll: still(), waves: still(), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, wave: 0.0, arrived: HashSet::new(), typed: 0, pointer: None, slid: None, grab: None, held: false, asked: 0, frames: vec![],
         };

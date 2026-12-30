@@ -7,21 +7,25 @@ mod chart;
 mod history;
 mod menus;
 mod meter;
+mod pane;
 mod photo;
 mod picker;
 mod server;
 mod spring;
 mod stage;
+mod steps;
 
 use gtk4::{Settings, gdk, gio, glib, prelude::*};
 use spring::motion;
-use std::{env, fs, path::PathBuf, thread};
+use std::{collections::HashMap, env, fs, path::PathBuf, thread};
 
 /// The colors of the current mode as variables, in front of the static style sheet
 fn style(theme: &str) -> Option<String> {
     let dark = Settings::default().is_some_and(|s| s.gtk_interface_color_scheme() == gtk4::InterfaceColorScheme::Dark);
     let json: serde_json::Value = serde_json::from_str(theme).ok()?;
     let roles = json[if dark { "dark" } else { "light" }].as_object()?;
+    let map: HashMap<String, String> = roles.iter().filter_map(|(role, color)| Some((role.clone(), color.as_str()?.to_string()))).collect();
+    pane::set_theme(dark, map);
     let vars: String = roles.iter().filter_map(|(role, color)| Some(format!("--{role}:{};", color.as_str()?))).collect();
     // Behind pictures with transparent parts, whatever the mode is
     let paper = format!("--paper:{};--night:{};", json["light"]["surface"].as_str().unwrap_or("#fff"), json["dark"]["surface-container-high"].as_str().unwrap_or("#222"));
