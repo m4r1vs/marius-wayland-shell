@@ -19,5 +19,5 @@ async-channel = "2"
 gtk4 = { version = "0.11", features = ["v4_20"] }
 gtk4-layer-shell = "0.9"
 gio-unix = { version = "0.22", features = ["v2_82"] }
-markdown-reformed = { git = "https://github.com/m4r1vs/markdown-reformed", rev = "6ea614a7065bbf996f66d31c819de1be393a44cc", features = ["math"] }
+markdown-reformed = { git = "https://github.com/m4r1vs/markdown-reformed", rev = "e9bf43eacd81d717f1a394c7a286f47518ea922f", features = ["math"] }
 hypher = { version = "0.1.8", default-features = false, features = ["english", "german"] }

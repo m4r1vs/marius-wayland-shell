@@ -41,6 +41,8 @@ pub struct Pane {
     entries: RefCell<Vec<Lines>>,
     /// A newer preview ends what is still to be done for an older one
     turn: Rc<Cell<u64>>,
+    /// Active viewport-budgeted Markdown preview stream, if any
+    stream: RefCell<Option<markdown::Stream>>,
     fade: Cell<Spring>,
     shown_at: Cell<i64>,
     at: Cell<Spring>,
@@ -51,7 +53,7 @@ pub struct Pane {
 }
 struct Lines { root: gtk4::Box, steps: Steps, title: gtk4::Label, hint: gtk4::Label }
 
-fn label(class: &str) -> gtk4::Label { gtk4::Label::builder().css_classes(class.split(' ').collect::<Vec<_>>()).xalign(0.0).yalign(0.0).max_width_chars(1).hexpand(true).wrap(true).wrap_mode(WrapMode::WordChar).build() }
+fn label(class: &str) -> gtk4::Label { gtk4::Label::builder().css_classes(class.split(' ').collect::<Vec<_>>()).xalign(0.0).yalign(0.0).max_width_chars(0).hexpand(true).wrap(true).wrap_mode(WrapMode::WordChar).build() }
 fn short(class: &str) -> gtk4::Label { gtk4::Label::builder().css_classes([class]).xalign(0.0).ellipsize(EllipsizeMode::End).build() }
 
 /// `2:07`
@@ -91,16 +93,29 @@ impl Pane {
         let root = gtk4::Overlay::builder().css_classes(["pane"]).child(&scroll).overflow(gtk4::Overflow::Hidden).visible(false).build();
         root.add_overlay(&more);
         let still = |kind| Cell::new(Spring::new(0.0, kind));
-        let this = Rc::new(Self { root, scroll, page, more, images, shown: RefCell::default(), entries: RefCell::default(), turn: Rc::new(Cell::new(0)), fade: Cell::new(Spring::new(1.0, EFFECTS)), shown_at: Cell::new(0), at: still(SCROLL), last: Cell::new(0), ticking: Cell::new(false), clock: RefCell::new(None), width: Cell::new(0) });
-        // Whether there is more below
-        for signal in ["value-changed", "changed"] {
-            this.scroll.vadjustment().connect_local(signal, false, glib::clone!(#[weak] this, #[upgrade_or] None, move |_| {
-                let at = this.scroll.vadjustment();
-                this.more.set_opacity(((at.upper() - at.page_size() - at.value()) / 56.0).clamp(0.0, 1.0));
-                None
-            }));
-        }
+        let this = Rc::new(Self { root, scroll, page, more, images, shown: RefCell::default(), entries: RefCell::default(), turn: Rc::new(Cell::new(0)), stream: RefCell::default(), fade: Cell::new(Spring::new(1.0, EFFECTS)), shown_at: Cell::new(0), at: still(SCROLL), last: Cell::new(0), ticking: Cell::new(false), clock: RefCell::new(None), width: Cell::new(0) });
+        // Whether there is more below, and scroll-driven streaming for long Markdown notes
+        this.scroll.vadjustment().connect_local("value-changed", false, glib::clone!(#[weak] this, #[upgrade_or] None, move |_| {
+            this.on_scroll_changed(true);
+            None
+        }));
+        this.scroll.vadjustment().connect_local("changed", false, glib::clone!(#[weak] this, #[upgrade_or] None, move |_| {
+            this.on_scroll_changed(false);
+            None
+        }));
         this
+    }
+
+    fn on_scroll_changed(&self, user_scrolled: bool) {
+        let at = self.scroll.vadjustment();
+        let has_more = if let Some(stream) = self.stream.borrow().as_ref() {
+            stream.on_scroll(&self.scroll, user_scrolled);
+            stream.has_more()
+        } else {
+            false
+        };
+        let opacity = if has_more { 1.0 } else { ((at.upper() - at.page_size() - at.value()) / 56.0).clamp(0.0, 1.0) };
+        self.more.set_opacity(opacity);
     }
 
     pub fn set_width(&self, width: i32) { if self.width.replace(width) != width { self.root.set_size_request(width, -1) } }
@@ -117,8 +132,10 @@ impl Pane {
         if old_version == version && only(&old) == only(&new) && names(&old) == names(&new) { return self.states(&new.entries, true) }
         let same = old.title == new.title && old.caption == new.caption;
         self.turn.set(self.turn.get() + 1);
+        *self.stream.borrow_mut() = None;
         while let Some(child) = self.page.first_child() { self.page.remove(&child) }
         self.entries.borrow_mut().clear();
+        if !same { self.jump(0.0) }
         let text = |class: &str, text: &Option<String>| if let Some(text) = text.as_deref().filter(|t| !t.is_empty()) { let l = label(class); l.set_text(text); self.page.append(&l) };
         text("pane-caption", &new.caption);
         text(if new.markdown { "pane-title md-title" } else { "pane-title" }, &new.title);
@@ -138,7 +155,23 @@ impl Pane {
                     .build();
                 self.page.append(&md);
                 let opts = markdown::Options { width, wide, find: new.find.clone(), images: new.images.clone() };
-                mark = markdown::render_incremental(&md, plain, opts, &self.images, self.turn.clone(), self.turn.get());
+                let this = Rc::downgrade(self);
+                let (matched, stream) = markdown::render_incremental(
+                    &md,
+                    &self.scroll,
+                    plain,
+                    opts,
+                    &self.images,
+                    self.turn.clone(),
+                    self.turn.get(),
+                    move |widget| {
+                        if let Some(pane) = this.upgrade() {
+                            pane.go_to(widget);
+                        }
+                    },
+                );
+                mark = matched;
+                *self.stream.borrow_mut() = stream;
             } else if new.mono {
                 let l = label("code");
                 l.set_wrap_mode(WrapMode::Char);
@@ -155,7 +188,6 @@ impl Pane {
                 }
             }
         }
-        if !same { self.jump(0.0) }
         if let Some(mark) = mark { self.go_to(mark) }
         // One after the other while a key is held would only flicker
         let now = glib::monotonic_time();
@@ -236,10 +268,14 @@ impl Pane {
     /// Half of what one can see. Returns whether there is something to move
     pub fn leaf(self: &Rc<Self>, down: bool) -> bool {
         let at = self.scroll.vadjustment();
-        if !self.root.get_visible() || at.upper() <= at.page_size() + 1.0 { return false }
+        let has_more = self.stream.borrow().as_ref().is_some_and(markdown::Stream::has_more);
+        if !self.root.get_visible() || (at.upper() <= at.page_size() + 1.0 && !(down && has_more)) { return false }
+        if down && has_more && let Some(stream) = self.stream.borrow().as_ref() {
+            stream.on_scroll(&self.scroll, true);
+        }
         let mut spring = self.at.get();
         if !self.ticking.get() { spring.jump(at.value()) }
-        spring.target = (spring.target + at.page_size() / 2.0 * if down { 1.0 } else { -1.0 }).clamp(0.0, at.upper() - at.page_size());
+        spring.target = (spring.target + at.page_size() / 2.0 * if down { 1.0 } else { -1.0 }).clamp(0.0, (at.upper() - at.page_size()).max(0.0));
         if !animated() { spring.jump(spring.target); at.set_value(spring.target) }
         self.at.set(spring);
         self.moving();
