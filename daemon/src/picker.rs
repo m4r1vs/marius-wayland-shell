@@ -579,6 +579,9 @@ impl Picker {
             // The cursor in the text first, and the selection if it cannot go further or is what was moved last
             Key::Right if columns > 1 && (stepped || self.text.position() >= self.text.text().chars().count() as i32) => self.step(1),
             Key::Left if columns > 1 && (stepped || self.text.position() == 0) => self.step(-1),
+            // What Shift makes of Tab. It marks nothing, so it also leads back to a row that was marked by mistake
+            Key::ISO_Left_Tab => self.step(-1),
+            Key::Tab if mods.contains(gdk::ModifierType::SHIFT_MASK) => self.step(-1),
             Key::Tab => {
                 let mut m = self.model.borrow_mut();
                 if let (true, Some(id)) = (m.view.multi, m.selected.clone().filter(|id| id != OTHER)) {

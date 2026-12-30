@@ -40,6 +40,8 @@ programs() {
   bg 'printf "%s\n" one two | $1 pick'; combo esc; ok "cancelled: no output" "$(out)" ""; ok "cancelled: exit code" "$(code)" 1
   bg 'printf "%s\n" one two three | $1 pick --multi'; combo tab; combo down; combo tab; combo enter; ok "several rows" "$(out | paste -sd,)" "one,three"
   bg 'printf "%s\n" one two three | $1 pick'; combo ctrl+j; combo alt+j; combo ctrl+k; combo enter; ok "ctrl and alt with j and k" "$(out)" two
+  bg 'printf "%s\n" one two three | $1 pick'; combo tab; combo tab; combo shift+tab; combo enter; ok "tab and shift+tab" "$(out)" two
+  bg 'printf "%s\n" one two three | $1 pick --multi'; combo tab; combo shift+tab; combo tab; combo tab; combo enter; ok "shift+tab marks nothing" "$(out | paste -sd,)" two
   bg 'seq 1 30 | $1 pick'; combo ctrl+e; combo alt+e; combo ctrl+y; combo enter; ok "a page down with ctrl+e and alt+e, up with ctrl+y" "$(out)" 8
   bg 'seq 1 10 | $1 pick'; combo ctrl+e; combo ctrl+e; combo enter; ok "a page stops at the end" "$(out)" 10
   bg '$1 pick --secret --placeholder Password'; key 'pass"\word'; shot secret; combo enter; ok "a password" "$(out)" 'pass"\word'

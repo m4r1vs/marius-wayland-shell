@@ -91,7 +91,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `hint` | a quiet second line in the field |
 | `other` | an action for text that is no row, see below |
 | `parent` | the page before this one. Esc, and Backspace in an empty field, send `back`, see below |
-| `multi` | Tab marks rows |
+| `multi` | Tab marks rows. Everywhere it goes to the next one, and Shift+Tab to the one before |
 | `empty` | shown if the page has no rows at all. Nothing is shown if there are some and none of them matches |
 | `select` | the row to select. If it is not there yet, as soon as it comes, unless the user has moved meanwhile |
 | `busy`, `actions` | progress, actions for all rows without their own |
