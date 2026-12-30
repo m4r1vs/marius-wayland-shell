@@ -112,6 +112,7 @@ impl Body {
     pub fn height(&self, width: i32, most: i32) -> i32 {
         if !self.root.get_visible() { return 0 }
         let vertical = gtk4::Orientation::Vertical;
+        self.root.set_height_request(-1);
         if self.scroll.get_visible() {
             // A scrolled window does not know how high its text is with this width
             let inside = width - 2 * PAD - if self.tile.get_visible() { TILE + SPACE } else { 0 };
@@ -120,7 +121,10 @@ impl Body {
             let rest = self.root.measure(vertical, width).1;
             self.scroll.set_height_request(text.min((most - rest).max(LEAST)));
         }
-        self.root.measure(vertical, width).1
+        // With an odd height and a scale of 1.5 the panel ends within a pixel, and GTK draws a bright line there
+        let height = self.root.measure(vertical, width).1;
+        self.root.set_height_request(height + height % 2);
+        height + height % 2
     }
 
     /// Whether there was something to scroll

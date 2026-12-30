@@ -531,7 +531,12 @@ impl Picker {
                 })));
             }
             // Other text, so the best match again, on a page that the back end searches as well
-            if m.view.input == Input::Filter { m.selected = None; m.motion.scroll.target = 0.0 }
+            if m.view.input == Input::Filter {
+                m.selected = None;
+                // At once: far down in a long list there would be nothing on the way back but the space of rows that are gone
+                let far = m.motion.scroll.value > m.tall();
+                if far { m.motion.scroll.jump(0.0) } else { m.motion.scroll.target = 0.0 }
+            }
             if matches!(m.view.input, Input::Filter | Input::Query) { m.moved = false; m.want = None }
             if m.view.input == Input::Query {
                 m.catch_up();
