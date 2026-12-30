@@ -63,6 +63,7 @@ stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 .urgent .sign { color: var(--on-tertiary); }
 .selected blob { color: var(--on-accent); }
 .sign { font-size: 26px; color: var(--on-secondary-container); transition: color 150ms; }
+.sign.letters { font-size: 17px; font-weight: 700; }
 .selected .sign { color: var(--accent); }
 /* The accent of a menu can be nearly the color of errors, but never as light or dark as its container */
 .selected.asks { background: var(--error-container); color: var(--on-error-container); box-shadow: inset 0 0 0 3px var(--error); }
@@ -95,6 +96,7 @@ stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 
 .tile { padding: 18px 8px 0; }
 .tile .sign { font-size: 34px; }
+.tile .sign.letters { font-size: 24px; font-weight: 700; }
 .tile .mark { margin-bottom: 6px; }
 .tile.selected { border-radius: 48px; }
 
@@ -224,6 +226,14 @@ stroke.level.low { color: var(--error); }
 .body .text.middle { font-size: 24px; font-weight: 500; line-height: 1.3; }
 .body .text.large { font-size: 36px; font-weight: 500; line-height: 1.2; }
 .body .text.mono { font-family: monospace, "Symbols Nerd Font"; font-size: 15px; }
+.body .text.before { color: var(--on-surface-variant); }
+.mark-ink { color: color-mix(in srgb, var(--tertiary) 24%, transparent); }
+
+/* A line over time in a block. The ring of the dot is the color behind it */
+chart { color: var(--accent); }
+chart .now { min-width: 12px; min-height: 12px; border: 3px solid var(--surface-container); border-radius: 9px; background: var(--accent); }
+chart .mark { font-size: 13px; font-weight: 500; font-feature-settings: "tnum"; color: var(--on-surface-variant); }
+chart .mark.strong { font-weight: 600; color: var(--on-surface); }
 
 /* After typing, see picker.rs */
 .still, .still *, .still blob { transition: none; }

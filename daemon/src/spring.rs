@@ -20,6 +20,8 @@ const NONE: Scheme = Scheme { corners: "0ms", animated: false, ..STANDARD };
 /// For fades and scrolling, which never overshoot
 pub const EFFECTS: Kind = (1600.0, 1.0);
 pub const SCROLL: Kind = (800.0, 1.0);
+/// For something large whose movement is what one looks at
+pub const SLOW: Kind = (300.0, 0.9);
 /// For a shape that turns far. Any faster, and with 60 frames a second its lobes seem to go the other way
 const SPIN: Kind = (90.0, 1.0);
 const FAR: f64 = 0.5;

@@ -3,6 +3,7 @@ mod blob;
 mod body;
 mod canvas;
 mod cell;
+mod chart;
 mod history;
 mod menus;
 mod meter;

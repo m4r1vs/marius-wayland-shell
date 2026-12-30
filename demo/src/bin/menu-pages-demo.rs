@@ -112,6 +112,15 @@ const PAGES: &[(&str, &str)] = &[
     ("meters", r#"
 {"view": {"id": "main", "scan": true, "placeholder": "Devices…", "icon": {"name": "bluetooth"}, "body": {"progress": 0.45, "parts": [{"icon": {"name": "laptop"}, "title": "This PC", "state": "active"}, {"icon": {"name": "headphones", "level": {"value": 0.18, "form": "ring", "low": true}}, "title": "Headphones", "text": "18 %", "state": "active", "link": "done"}, {"icon": {"name": "web"}, "title": "Internet", "text": "Checking…", "link": "busy"}]}}}
 {"rows": [{"id": "hp", "title": "Headphones", "hint": "Connected · 18 %", "icon": {"name": "headphones", "level": {"value": 0.18, "form": "ring", "low": true}}, "state": ["active"]}, {"id": "net", "title": "Home Wi-Fi", "hint": "Strong", "icon": {"name": "wifi-4", "level": {"value": 0.85, "form": "signal"}}, "level": {"value": 0.85, "form": "signal"}}, {"id": "dl", "title": "report.pdf", "hint": "60 %", "icon": {"name": "document"}, "progress": 0.6}]}"#),
+    ("chart", r#"
+{"view": {"id": "main", "follow": true, "search": "title", "placeholder": "Night Light…", "icon": {"name": "evening"}, "body": {"caption": "Solar curve", "text": "4500 K", "chart": {"line": [0.25, 0.25, 0.6, 1.0, 1.0, 0.7, 0.3, 0.25], "now": 0.55, "marks": [{"at": 0.25, "text": "06:30"}, {"at": 0.55, "text": "Now", "strong": true}, {"at": 0.82, "text": "20:15"}]}}}}
+{"rows": [{"id": "auto", "title": "Automatic", "hint": "Follows the sun", "icon": {"name": "evening"}, "state": ["active"]}, {"id": "warm", "title": "Warm", "hint": "3500 K", "icon": {"name": "evening"}}, {"id": "off", "title": "Off", "hint": "6500 K", "icon": {"name": "sun"}}]}"#),
+    ("diff", r#"
+{"view": {"id": "main", "layout": "tiles", "columns": 3, "placeholder": "Translate or Rewrite…", "icon": {"name": "translate"}, "body": {"caption": "Polished · Original note", "text": "We didnt saw did not see any errors in the build.", "marks": [{"from": 3, "to": 12, "mark": "removed"}, {"from": 13, "to": 24, "mark": "added"}]}}}
+{"rows": [{"id": "compare", "title": "Compare", "subtitle": "Side by side", "icon": {"name": "compare"}}, {"id": "en", "title": "English", "icon": {"text": "EN"}, "section": "Translate to"}, {"id": "de", "title": "German", "icon": {"text": "DE"}, "section": "Translate to"}, {"id": "polish", "title": "Polish", "icon": {"name": "polish"}, "section": "Rewrite"}, {"id": "slack", "title": "For Slack", "icon": {"name": "slack"}, "section": "Rewrite"}, {"id": "formal", "title": "Formal", "icon": {"name": "formal"}, "section": "Rewrite"}]}"#),
+    ("shortcut", r#"
+{"view": {"id": "main", "placeholder": "Filter…"}}
+{"rows": [{"id": "recent:alpha", "title": "Alpha", "section": "Recent", "state": ["shortcut"]}, {"id": "alpha", "title": "Alpha", "section": "All"}, {"id": "beta", "title": "Beta", "section": "All"}]}"#),
     ("icons", ""),
 ];
 
@@ -184,10 +193,27 @@ fn main() {
     for event in events() {
         writeln!(log, "{}", serde_json::to_string(&event).expect("json")).expect("events");
         if let (FromShell::Query(typed), "values") = (&event, page) { values(&typed.text) }
+        if let (FromShell::Select(sel), "chart") = (&event, page) {
+            let (temp, line) = match sel.id.as_str() {
+                "warm" => ("3500 K", vec![0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35]),
+                "off" => ("6500 K", vec![1.0; 8]),
+                _ => ("4500 K", vec![0.25, 0.25, 0.6, 1.0, 1.0, 0.7, 0.3, 0.25]),
+            };
+            send(ToShell::View(Box::new(View {
+                id: "main".into(), follow: true, search: Search::Title, placeholder: Some("Night Light…".into()), icon: Icon::name("evening"),
+                body: Some(Body {
+                    caption: Some("Solar curve".into()), text: Some(temp.into()),
+                    chart: Some(Chart { line, now: 0.55, marks: vec![ChartMark { at: 0.25, text: "06:30".into(), strong: false }, ChartMark { at: 0.55, text: "Now".into(), strong: true }, ChartMark { at: 0.82, text: "20:15".into(), strong: false }] }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })));
+        }
         // Two pages, opened on the second one
         if let (FromShell::Back(_), "direct") = (&event, page) { say(r#"{"view": {"id": "main", "placeholder": "All Devices…"}}"#); say(r#"{"set": [{"id": "in", "title": "A Device"}]}"#) }
         let FromShell::Pick(pick) = &event else { continue };
         match (page, pick.id.as_str()) {
+            ("diff", "compare") => say(r#"{"view": {"id": "main", "layout": "tiles", "columns": 3, "placeholder": "Translate or Rewrite…", "icon": {"name": "translate"}, "body": {"caption": "German", "text": "Wir haben keine Fehler im Build gesehen.", "before": {"caption": "Original", "text": "We did not see any errors in the build."}}}}"#),
             ("direct", "in") => { say(lines.lines().nth(1).expect("a view")); say(r#"{"set": [{"id": "on", "title": "Connect"}]}"#) }
             ("query", "clear") => say(r#"{"view": {"id": "q1", "input": "query", "placeholder": "Calculate…", "query": ""}}"#),
             ("query", _) => { say(r#"{"view": {"id": "q2", "parent": "q1", "input": "query", "placeholder": "Go On…", "query": "7 * "}}"#); say(r#"{"row": {"id": "end", "title": "End"}}"#) }

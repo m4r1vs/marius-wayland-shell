@@ -120,6 +120,8 @@ struct Model {
     /// What is still there is from another session
     fresh: bool,
     confirm: Option<(String, Action)>,
+    /// The view and the row that the back end has heard of last, if it follows the selection
+    told: Option<(String, String)>,
     /// The page that the menu has opened with, before the user did anything. There Esc closes the window
     entry: String,
     acted: bool,
@@ -277,7 +279,7 @@ impl Picker {
         let still = |kind| Spring::new(0.0, kind);
         let model = Model {
             session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, entry: String::new(), acted: false, left: None, error: None, note: None,
+            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, told: None, entry: String::new(), acted: false, left: None, error: None, note: None,
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), waves: still(motion().default), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, wave: 0.0, arrived: HashSet::new(), typed: 0, pointer: None, slid: None, grab: None, held: false, asked: 0, frames: vec![],
         };
@@ -375,6 +377,7 @@ impl Picker {
             m.session = Session { id, name: name.clone(), given, to: Some(to.clone()), done: false };
             m.pages.clear();
             m.fresh = true;
+            m.told = None;
             (m.acted, m.left) = (false, None);
             m.frames.clear();
             m.asked = asked;
@@ -474,7 +477,7 @@ impl Picker {
                 m.error = None;
                 let saved = m.pages.remove(&view.id).unwrap_or_default();
                 m.want = saved.id;
-                (m.moved, m.stepped) = (false, false);
+                (m.moved, m.stepped, m.told) = (false, false, None);
                 m.motion.scroll.jump(0.0);
                 saved.query
             };
@@ -543,6 +546,7 @@ impl Picker {
         self.window.set_keyboard_mode(if quiet { KeyboardMode::None } else { KeyboardMode::Exclusive });
         self.moving();
         self.window.present();
+        self.tell_selected();
         if quiet { return self.canvas.set_quiet(true) }
         self.text.grab_focus();
         // Selects all text, which would be typed over
@@ -556,6 +560,20 @@ impl Picker {
         if !matches!(message, FromShell::Slide(_)) { self.tell_slide(true) }
         let m = self.model.borrow();
         if let (Some(to), false) = (&m.session.to, m.session.done) { let _ = to.try_send(message); }
+    }
+
+    /// For a page that follows the selection
+    fn tell_selected(&self) {
+        let select = {
+            let mut m = self.model.borrow_mut();
+            if !m.view.follow || !m.open { return }
+            let id = m.selected.clone().filter(|_| !m.shown.is_empty()).filter(|id| id != OTHER).unwrap_or_default();
+            let now = Some((m.view.id.clone(), id.clone()));
+            if m.told == now { return }
+            m.told = now;
+            Select { view: m.view.id.clone(), id }
+        };
+        self.tell(FromShell::Select(select));
     }
 
     fn typed(self: &Rc<Self>) {
@@ -780,6 +798,7 @@ impl Picker {
         }
         self.head();
         self.moving();
+        self.tell_selected();
     }
 
     // ---- Sliders
@@ -1039,7 +1058,9 @@ impl Picker {
             // Nor where the order stays, as such a row could be above the one that was meant
             let loose = m.view.search == Search::All && m.view.sort == Sort::Match;
             let rows = m.view.layout != Layout::Text;
-            let mut found: Vec<(i32, usize)> = m.items.iter().enumerate().filter(|(_, item)| rows && item.row.id != OTHER).filter_map(|(i, item)| Some((score(item, &words, full, loose)?, i))).collect();
+            // A second way to a row is only there while the page is as it was sent
+            let whole = words.is_empty();
+            let mut found: Vec<(i32, usize)> = m.items.iter().enumerate().filter(|(_, item)| rows && item.row.id != OTHER && (whole || !item.row.state.contains(&State::Shortcut))).filter_map(|(i, item)| Some((score(item, &words, full, loose)?, i))).collect();
             if !words.is_empty() && m.view.sort == Sort::Match { found.sort_by_key(|(score, _)| -score) }
             m.sections = words.is_empty() || m.view.sort != Sort::Match;
             m.shown = found.into_iter().map(|(_, i)| i).collect();
@@ -1068,6 +1089,7 @@ impl Picker {
             m.motion.height.target = m.places.last().map_or(0.0, |r| r.y + r.h).min(m.tall());
         }
         self.moving();
+        self.tell_selected();
     }
 
     /// Measures the rows that come into view, as each takes a third of a millisecond. All others are estimated
@@ -1556,7 +1578,7 @@ mod tests {
         let still = || Spring::new(0.0, EFFECTS);
         let mut m = Model {
             session: Session::default(), view: View { input: Input::Query, ..Default::default() }, items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: (0, 0), room: 0.0, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, entry: String::new(), acted: false, left: None, error: None, note: None,
+            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: (0, 0), room: 0.0, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, told: None, entry: String::new(), acted: false, left: None, error: None, note: None,
             motion: Motion { fade: still(), height: still(), scroll: still(), waves: still(), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, wave: 0.0, arrived: HashSet::new(), typed: 0, pointer: None, slid: None, grab: None, held: false, asked: 0, frames: vec![],
         };

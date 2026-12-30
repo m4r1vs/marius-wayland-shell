@@ -30,7 +30,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `lock` | there is no message to unlock, on purpose |
 
 ```json
-{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons", "level", "parts", "scan", "slider", "progress", "colors"]}}
+{"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons", "level", "parts", "scan", "slider", "progress", "colors", "follow", "chart", "marks", "before", "shortcut"]}}
 {"closed": {"reason": "picked"}}
 {"states": {"locked": false, "dnd": true, "menu": "bluetooth"}}
 {"ok": {}}
@@ -94,7 +94,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `multi` | Tab marks rows. Everywhere it goes to the next one, and Shift+Tab to the one before |
 | `empty` | shown if the page has no rows at all. Nothing is shown if there are some and none of them matches |
 | `select` | the row to select. If it is not there yet, as soon as it comes, unless the user has moved meanwhile |
-| `busy`, `scan`, `actions` | progress, scanning waves around the search icon, actions for all rows without their own |
+| `busy`, `scan`, `follow`, `actions` | progress, scanning waves around the search icon, send `select` as selection moves, actions for all rows without their own |
 | `status` | something worth knowing on the right of the search field, such as `2 connected`. Nothing if it is not set |
 | `body` | a block to read above the rows, see below |
 | `title`, `text`, `placeholder`, `icon` | content. `icon` is in the field, a `path` in its full height |
@@ -124,7 +124,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"view":{"id":"main","input":"query","placeholder":"Ask a Question…","hint":"Wolfram|Alpha first, then Computer · start with . to ask Computer directly"}}
 ```
 
-**A `body`** has a `caption` above, the `text`, a `detail` below, an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`), optional `parts` (several items side by side, each with an `icon`, `title`, `text`, `state` and `link` to the previous one: `none`, `open`, `busy`, `done`, `failed`), and an optional `progress` line (`0..=1`, or negative while indeterminate). The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. A text that is too long scrolls, and of more than 1000 lines or 20 000 characters only the first are drawn. It cannot be selected, and as everything it is plain text:
+**A `body`** has a `caption` above, the `text`, a `detail` below, an `icon` on the left, whose tile is `active`, `urgent` or neither (`state`), optional `parts` (several items side by side, each with an `icon`, `title`, `text`, `state` and `link` to the previous one: `none`, `open`, `busy`, `done`, `failed`), an optional `progress` line (`0..=1`, or negative while indeterminate), an optional `chart` (a `line` of `0..=1` points over time, `now` in `0..=1`, and labeled `marks`), optional diff `marks` (`added`, `removed` byte ranges in `text`), and an optional `before` body shown beside `text` for side-by-side comparison. The `size` of the text depends on its length (`auto`), or is `small` or `large`; `mono` is for the output of a program. A text that is too long scrolls, and of more than 1000 lines or 20 000 characters only the first are drawn. It cannot be selected, and as everything it is plain text:
 
 ```json
 {"view":{"id":"q3","parent":"main","input":"query","body":{"caption":"distance to the moon","text":"384 400 km","detail":"Wolfram|Alpha"}}}
@@ -132,6 +132,9 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"view":{"id":"doctor","parent":"main","layout":"text","input":"none","body":{"caption":"Radio doctor","text":"awdl0: up\nchannel 6","mono":true}}}
 {"view":{"id":"net","parent":"main","scan":true,"body":{"parts":[{"icon":{"name":"laptop"},"title":"This PC","state":"active"},{"icon":{"name":"wifi-4","level":{"value":0.8,"form":"signal"}},"title":"Home","text":"Strong","state":"active","link":"done"},{"icon":{"name":"web"},"title":"Internet","state":"active","link":"busy"}]}}}
 {"view":{"id":"send","parent":"main","body":{"caption":"Sending","text":"report.pdf","progress":0.45}}}
+{"view":{"id":"night","follow":true,"body":{"caption":"Night Light","text":"4200 K","chart":{"line":[0.2,0.5,1.0,1.0,0.6,0.2],"now":0.6,"marks":[{"at":0.2,"text":"06:00"},{"at":0.6,"text":"Now","strong":true},{"at":0.9,"text":"22:00"}]}}}}
+{"view":{"id":"diff","body":{"caption":"Polished","text":"we didnt saw did not see any errors","marks":[{"from":3,"to":12,"mark":"removed"},{"from":13,"to":24,"mark":"added"}]}}}
+{"view":{"id":"compare","body":{"caption":"German","text":"Hallo Welt","before":{"caption":"Original","text":"Hello world"}}}}
 ```
 
 **Levels, sliders, progress and multi-color icons.** An `icon` may carry a `level` (`value` in `0..=1`, `form` `ring` around the icon or `signal` in its place, `low` for error color) or `colors` (a palette gradient on the icon shape). A row may also carry `level` at its end, `progress` below its title, or a `slider` (`value`, `min`, `max`, `step`, `unit`, `least`, `label`) moved with arrows (or Shift+arrows on multi-column cards) and pointer dragging, emitting `slide` events:
@@ -170,7 +173,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 
 **Buttons** are for a few large things to do, such as those of a power menu: squares with a large `icon` and the title below. The selected one becomes a cookie, and those that are `active` have another color. With one or two `columns` they are lower and as wide as the window, for the answers to a question.
 
-**States.** `active`, `urgent` and `disabled`; `busy` has a spinner and ignores Enter; `quiet` stands back behind the others; `pinned` has a pin after its title.
+**States.** `active`, `urgent` and `disabled`; `busy` has a spinner and ignores Enter; `quiet` stands back behind the others; `pinned` has a pin after its title; `shortcut` is a second copy of a row (such as recently used items) and is hidden while searching.
 
 **Errors and notes.** An `error` stays until the user tries something again (`pick`, `submit`), another page, a `note`, or an empty one. A `note` is a success. It goes away after 2.5 s or with the next key. Of both, 12 lines or 1200 characters are shown at most.
 
@@ -185,6 +188,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"pick": {"view": "main", "id": "device:AA", "action": "open", "query": "head"}}
 {"pick": {"view": "emoji", "id": "😀", "ids": ["😀", "🎉"], "action": "open"}}
 {"query": {"view": "calc", "text": "12 * 7"}}
+{"select": {"view": "night", "id": "warm"}}
 {"submit": {"view": "password", "text": "correct horse"}}
 {"back": {"view": "password"}}
 ```

@@ -266,6 +266,8 @@ impl Cell {
         let icon = row.icon.as_ref().unwrap_or(&none);
         let level = icon.level.as_ref();
         text(&self.sign, icon.name.as_deref().map(glyph).or(icon.text.as_deref()).filter(|_| level.is_none_or(|l| l.form == Form::Ring) || self.more.is_none()));
+        // Such as `EN`, which are as wide as the shape behind them
+        if icon.text.as_ref().is_some_and(|t| t.len() > 1 && t.is_ascii()) { self.sign.add_css_class("letters") } else { self.sign.remove_css_class("letters") }
         let Some(more) = &self.more else { return };
         let image = row.image.as_ref().filter(|_| matches!(self.kind, Kind::Row | Kind::Picture));
         // No more text than fits beside the picture

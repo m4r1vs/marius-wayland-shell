@@ -5,10 +5,11 @@ use std::{collections::BTreeMap, env, io::{self, BufRead, Write}, os::unix::net:
 
 pub const VERSION: u32 = 1;
 /// What this version of the shell can show, for `opened`
-pub const FEATURES: [&str; 25] = [
+pub const FEATURES: [&str; 30] = [
     "list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body",
     "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons",
     "level", "parts", "scan", "slider", "progress", "colors",
+    "follow", "chart", "marks", "before", "shortcut",
 ];
 /// A longer line ends the connection
 pub const MAX_LINE: usize = 1 << 20;
@@ -43,12 +44,14 @@ word! {
     Sort { Match, None }
     Accent { Primary, Secondary, Tertiary, Off }
     /// Of a row, several at once: a connected device can also be busy
-    State { Other, Active, Urgent, Disabled, Busy, Quiet, Pinned }
+    State { Other, Active, Urgent, Disabled, Busy, Quiet, Pinned, Shortcut }
     Search { All, Title }
     Width { Normal, Wide }
     /// When the typed text can be picked: if no row matches, always, or first of all if it is a number
     When { Nomatch, Always, Number }
     Size { Auto, Small, Large }
+    /// What happened to a span of text in a diff
+    Mark { None, Added, Removed }
     /// A ring around the icon, or the waves of a radio in its place
     Form { Ring, Signal }
     /// What is between two parts of a body: nothing, no connection, one that is made, one that is there, one that did not work
@@ -60,13 +63,24 @@ message! {
     Action { id: String, label: String, key: Option<String>, confirm: Option<String>, danger: bool }
     /// For text that is no row
     Other { id: String, label: String, when: When, icon: Option<Icon>, confirm: Option<String>, danger: bool }
-    /// A block to read, above the rows
+    /// A block to read, above the rows.
+    /// `marks` are parts of the text that were added or removed, `before` has another `text` with its
+    /// `caption` on the left of this one to compare both, and `chart` draws a line over time below the text.
     Body {
         caption: Option<String>, text: Option<String>, detail: Option<String>, icon: Option<Icon>, state: State, size: Size, mono: bool,
         parts: Vec<Part>,
         /// From 0 to 1, or less than 0 if nobody knows how much there is
         progress: Option<f64>,
+        chart: Option<Chart>,
+        marks: Vec<Marked>,
+        before: Option<Box<Body>>,
     }
+    /// From one byte of the text up to another
+    Marked { from: usize, to: usize, mark: Mark }
+    /// A line over time, values from 0 to 1. `now` is where the present is on it, from 0 to 1, and what comes after is expected
+    Chart { line: Vec<f64>, now: f64, marks: Vec<ChartMark> }
+    /// A place on a chart, from 0 to 1. `strong` is emphasized and stays where others make room
+    ChartMark { at: f64, text: String, strong: bool }
     /// One of a few things next to each other, with how it is connected to the one before
     Part { icon: Option<Icon>, title: Option<String>, text: Option<String>, state: State, link: Link }
     Icon {
@@ -85,6 +99,8 @@ message! {
         input: Input, search: Search, sort: Sort, multi: bool, select: Option<String>, busy: bool,
         /// It listens for what is around, so there may be more rows soon
         scan: bool,
+        /// The back end wants to hear which row is selected
+        follow: bool,
         /// Replaces what is typed, `""` too. Without it the text stays
         query: Option<String>,
         title: Option<String>, text: Option<String>, body: Option<Body>, placeholder: Option<String>, hint: Option<String>, other: Option<Other>, status: Option<String>, empty: Option<String>,
@@ -116,6 +132,8 @@ message! {
     Text { view: String, text: String }
     /// The user moves a slider. `done` is the value where it stays for now
     Slide { view: String, id: String, value: f64, done: bool }
+    /// Which row is selected, on a page with `follow` or `preview`
+    Select { view: String, id: String }
     Back { view: String }
     Refresh { item: String }
     Dnd { by: String, on: bool }
@@ -137,7 +155,7 @@ pub enum ToShell { View(Box<View>), Row(Row), Rows(Vec<Row>), Set(Vec<Row>), Upd
 /// To a back end or a client
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum FromShell { Opened(Opened), Closed(Closed), Pick(Pick), Query(Text), Slide(Slide), Submit(Text), Back(Back), Ok(Empty), States(States), Stats(Failure), Error(Failure) }
+pub enum FromShell { Opened(Opened), Closed(Closed), Pick(Pick), Query(Text), Select(Select), Slide(Slide), Submit(Text), Back(Back), Ok(Empty), States(States), Stats(Failure), Error(Failure) }
 
 impl Icon {
     pub fn name(name: &str) -> Option<Self> { Some(Self { name: Some(name.into()), ..Default::default() }) }

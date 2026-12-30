@@ -1,7 +1,7 @@
 //! The block of a page that is there to be read: a result, or what the page is about.
-use crate::{blob::{Blob, Shape}, cell::glyph, meter::{Line, Meter, MeterKind, Ring, Signal}};
-use gtk4::{pango::{EllipsizeMode, WrapMode}, prelude::*};
-use protocol::{Form, Level, Link, Part, Size, State};
+use crate::{blob::{Blob, Shape}, cell::glyph, chart::Chart, meter::{Line, Meter, MeterKind, Ring, Signal}};
+use gtk4::{glib, graphene, gsk, pango::{self, EllipsizeMode, WrapMode}, prelude::*, subclass::prelude::*};
+use protocol::{Form, Level, Link, Mark, Part, Size, State};
 use std::{borrow::Cow, cell::{OnceCell, RefCell}};
 
 const TILE: i32 = 56;
@@ -12,6 +12,60 @@ const SPACE: i32 = 16;
 const LEAST: i32 = 48;
 /// Lines and characters that are drawn. All of them are laid out at once, which holds up the whole shell
 const MOST: (usize, usize) = (1000, 20_000);
+/// Between two texts to compare
+const APART: i32 = 32;
+
+mod imp {
+    use super::*;
+    /// The labels of the texts, and what is behind the words that are marked
+    pub struct Page { pub marks: RefCell<Vec<(usize, usize)>>, pub label: RefCell<Option<gtk4::Label>>, /** Its color is that of a mark */ pub ink: gtk4::Box }
+    impl Default for Page { fn default() -> Self { Self { marks: RefCell::default(), label: RefCell::default(), ink: gtk4::Box::builder().css_classes(["mark-ink"]).visible(false).build() } } }
+    #[glib::object_subclass]
+    impl ObjectSubclass for Page {
+        const NAME: &'static str = "ShellPage";
+        type Type = super::Page;
+        type ParentType = gtk4::Box;
+    }
+    impl ObjectImpl for Page {}
+    impl BoxImpl for Page {}
+    impl WidgetImpl for Page {
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let marks = self.marks.borrow();
+            if let (Some(label), false) = (&*self.label.borrow(), marks.is_empty()) {
+                let layout = label.layout();
+                let origin = label.compute_point(&*self.obj(), &graphene::Point::new(0.0, 0.0)).unwrap_or_default();
+                let (dx, dy) = label.layout_offsets();
+                let (dx, dy) = (origin.x() + dx as f32, origin.y() + dy as f32);
+                let unit = pango::SCALE as f32;
+                let size = label.pango_context().font_description().map_or(18.0, |f| f.size() as f32 / unit);
+                let mut line = layout.iter();
+                loop {
+                    let base = line.baseline() as f32 / unit;
+                    if let Some(l) = line.line_readonly() {
+                        for &(from, to) in marks.iter() {
+                            let (start, end) = (l.start_index() as usize, (l.start_index() + l.length()) as usize);
+                            if to <= start || from >= end { continue }
+                            for x in l.x_ranges(from.max(start) as i32, to.min(end) as i32).as_chunks::<2>().0 {
+                                // Those of the line are from the left edge of the layout
+                                let (a, b) = (x[0] as f32 / unit, x[1] as f32 / unit);
+                                let rect = graphene::Rect::new(dx + a - 3.0, dy + base - size, b - a + 6.0, size * 1.32);
+                                snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(rect, 6.0));
+                                snapshot.append_color(&self.ink.color(), &rect);
+                                snapshot.pop();
+                            }
+                        }
+                    }
+                    if !line.next_line() { break }
+                }
+            }
+            self.parent_snapshot(snapshot);
+        }
+    }
+}
+glib::wrapper! {
+    pub struct Page(ObjectSubclass<imp::Page>)
+        @extends gtk4::Box, gtk4::Widget, @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget, gtk4::Orientable;
+}
 
 pub struct Body {
     pub root: gtk4::Box,
@@ -22,6 +76,11 @@ pub struct Body {
     caption: gtk4::Label,
     /// One for each size. GTK only reads the style of a changed class in the next frame, and the height is needed now
     texts: [gtk4::Label; 4],
+    page: Page,
+    /// The text to compare with and its caption
+    before: gtk4::Label,
+    was: gtk4::Label,
+    captions: gtk4::Box,
     detail: gtk4::Label,
     scroll: gtk4::ScrolledWindow,
     /// What is next to each other, below or instead of the text
@@ -29,6 +88,7 @@ pub struct Body {
     things: RefCell<Vec<Thing>>,
     /// How far a transfer or action is
     progress: OnceCell<Meter>,
+    chart: Chart,
     texts_box: gtk4::Box,
     shown: RefCell<Option<protocol::Body>>,
 }
@@ -122,7 +182,16 @@ impl Body {
         detail.set_wrap_mode(WrapMode::WordChar);
         detail.set_lines(2);
         detail.set_ellipsize(EllipsizeMode::End);
-        let page = gtk4::Box::builder().valign(gtk4::Align::Start).build();
+        let page: Page = glib::Object::builder().property("valign", gtk4::Align::Start).property("spacing", APART).build();
+        page.append(&page.imp().ink);
+        let before = gtk4::Label::builder().css_classes(["text", "before"]).xalign(0.0).yalign(0.0).hexpand(true).wrap(true).wrap_mode(WrapMode::WordChar).visible(false).build();
+        page.append(&before);
+        let was = label("caption");
+        was.set_ellipsize(EllipsizeMode::End);
+        was.set_visible(false);
+        for l in [&was, &caption] { l.set_hexpand(true) }
+        let captions = gtk4::Box::builder().spacing(APART).build();
+        for l in [&was, &caption] { captions.append(l) }
         let sizes = CLASSES.map(|classes| {
             let wrap = if classes.contains(&"mono") { WrapMode::Word } else { WrapMode::WordChar };
             let text = gtk4::Label::builder().xalign(0.0).yalign(0.0).hexpand(true).wrap(true).wrap_mode(wrap).visible(false).build();
@@ -133,11 +202,16 @@ impl Body {
         let scroll = gtk4::ScrolledWindow::builder().child(&page).vscrollbar_policy(gtk4::PolicyType::External).hscrollbar_policy(gtk4::PolicyType::External).focusable(false).build();
         let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(4).hexpand(true).valign(gtk4::Align::Center).build();
         let parts = gtk4::Box::builder().css_classes(["parts"]).visible(false).build();
-        for w in [caption.upcast_ref::<gtk4::Widget>(), scroll.upcast_ref(), parts.upcast_ref(), detail.upcast_ref()] { texts.append(w) }
-        let root = gtk4::Box::builder().css_classes(["body"]).spacing(SPACE).visible(false).build();
-        root.append(&tile);
-        root.append(&texts);
-        Self { root, tile, cookie, sign, image, caption, texts: sizes, detail, scroll, parts, things: RefCell::default(), progress: OnceCell::new(), texts_box: texts, shown: RefCell::default() }
+        for w in [captions.upcast_ref::<gtk4::Widget>(), scroll.upcast_ref(), parts.upcast_ref(), detail.upcast_ref()] { texts.append(w) }
+        let top = gtk4::Box::builder().spacing(SPACE).build();
+        top.append(&tile);
+        top.append(&texts);
+        let chart = Chart::new();
+        chart.set_visible(false);
+        let root = gtk4::Box::builder().css_classes(["body"]).orientation(gtk4::Orientation::Vertical).spacing(SPACE).visible(false).build();
+        root.append(&top);
+        root.append(&chart);
+        Self { root, tile, cookie, sign, image, caption, texts: sizes, page, before, was, captions, detail, scroll, parts, things: RefCell::default(), progress: OnceCell::new(), chart, texts_box: texts, shown: RefCell::default() }
     }
 
     pub fn show(&self, body: Option<&protocol::Body>) {
@@ -174,9 +248,28 @@ impl Body {
         };
         set(&self.caption, body.caption.as_ref());
         set(&self.detail, body.detail.as_ref());
-        let here = match size(body) { _ if body.mono => 3, Size::Large => 2, Size::Auto => 1, Size::Small => 0 };
+        let before = body.before.as_deref().filter(|b| b.text.is_some());
+        set(&self.was, before.and_then(|b| b.caption.as_ref()));
+        let before_text = before.and_then(|b| b.text.as_deref()).map(|t| cut(t, MOST).into_owned());
+        set(&self.before, before_text.as_ref());
+        // Two columns only if there are two, as a box asks for the height of a text at another width otherwise
+        for both in [self.page.upcast_ref::<gtk4::Box>(), &self.captions] { both.set_homogeneous(before.is_some()) }
+        self.captions.set_visible(self.was.get_visible() || self.caption.get_visible());
+        let here = match size(body) { _ if before.is_some() && !body.mono => 0, _ if body.mono => 3, Size::Large => 2, Size::Auto => 1, Size::Small => 0 };
         let text = body.text.as_deref().map(|text| cut(text, MOST).into_owned());
+        let limit = text.as_deref().map_or(0, str::len);
         for (n, label) in self.texts.iter().enumerate() { set(label, text.as_ref().filter(|_| n == here)) }
+        let marks = |mark: Mark| body.marks.iter().filter(move |m| m.mark == mark && m.from < m.to && m.from < limit).map(move |m| (m.from, m.to.min(limit)));
+        *self.page.imp().marks.borrow_mut() = marks(Mark::Added).collect();
+        *self.page.imp().label.borrow_mut() = Some(self.texts[here].clone());
+        let struck = pango::AttrList::new();
+        for (from, to) in marks(Mark::Removed) {
+            let on = |mut a: pango::Attribute| { a.set_start_index(from as u32); a.set_end_index(to as u32); struck.insert(a) };
+            on(pango::AttrInt::new_strikethrough(true).into());
+            on(pango::AttrInt::new_foreground_alpha(0x7fff).into());
+        }
+        self.texts[here].set_attributes(Some(&struck));
+        self.page.queue_draw();
         self.scroll.set_visible(self.texts[here].get_visible());
         self.scroll.vadjustment().set_value(0.0);
         self.tile.set_visible(body.icon.is_some());
@@ -188,6 +281,10 @@ impl Body {
         let state = if self.image.get_visible() { "image" } else { match body.state { State::Active => "active", State::Urgent => "urgent", _ => "plain" } };
         self.tile.set_css_classes(&["about", state]);
         self.cookie.set_opacity(if state == "active" { 1.0 } else { 0.0 });
+        // Only from one line to the next, and not when a page begins
+        let had = self.chart.get_visible() && self.root.is_mapped();
+        self.chart.set_visible(body.chart.is_some());
+        if let Some(chart) = &body.chart { self.chart.show(chart, had) }
     }
 
     /// Of the block with this width, whose text scrolls if it were higher than `most`
@@ -198,7 +295,8 @@ impl Body {
         if self.scroll.get_visible() {
             // A scrolled window does not know how high its text is with this width
             let inside = width - 2 * PAD - if self.tile.get_visible() { TILE + SPACE } else { 0 };
-            let text = self.texts.iter().find(|t| t.get_visible()).map_or(0, |t| t.measure(vertical, inside.max(t.measure(gtk4::Orientation::Horizontal, -1).0)).1);
+            let inside = if self.before.get_visible() { (inside - APART) / 2 } else { inside };
+            let text = self.texts.iter().chain([&self.before]).filter(|t| t.get_visible()).map(|t| t.measure(vertical, inside.max(t.measure(gtk4::Orientation::Horizontal, -1).0)).1).max().unwrap_or(0);
             self.scroll.set_height_request(0);
             let rest = self.root.measure(vertical, width).1;
             self.scroll.set_height_request(text.min((most - rest).max(LEAST)));
