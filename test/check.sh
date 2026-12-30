@@ -72,13 +72,30 @@ shell() {
   in_box '(timeout 0.8 $1 watch >/tmp/sbx/watch) & sleep 0.2; $1 dnd a on; sleep 0.1; $1 dnd a off; wait'; ok "watch reports each change" "$(in_box 'jq -c .states.dnd /tmp/sbx/watch' | paste -sd,)" "false,true,false"
 }
 grid() {
+  local used=$W/sandbox/run/$box/state/wayland-shell/emoji.json
   emoji() { in_box '$1 menu emoji'; sleep 0.5; }; copied() { in_box 'wl-paste -n'; }
+  rm -f "$used"
   emoji; shot emoji; combo enter; ok "emoji: the first one" "$(copied)" 😀
+  ok "emoji: history is only readable by the user" "$(stat -c %a "$used")" 600
+  rm -f "$used"
   emoji; combo down; combo right; combo right; combo left; shot emoji-moved; combo enter; ok "emoji: a row down, one to the right" "$(copied)" "$(sed -n 12p "$WAYLAND_SHELL_EMOJI" | cut -f1)"
+  rm -f "$used"
   emoji; combo alt+j; combo alt+l; combo enter; ok "emoji: the same with alt+j and alt+l" "$(copied)" "$(sed -n 12p "$WAYLAND_SHELL_EMOJI" | cut -f1)"
+  rm -f "$used"
   emoji; key "red heart"; shot emoji-typed; combo enter; ok "emoji: by name" "$(copied)" ❤️
   emoji; key "xmas"; key -k BackSpace -k BackSpace -k BackSpace -k BackSpace; key celebration; combo enter; ok "emoji: by keyword" "$(grep -P "^$(copied)\t" "$WAYLAND_SHELL_EMOJI" | grep -c celebration)" 1
+  rm -f "$used"
   emoji; for _ in {1..9}; do "$S" combo "$box" down >/dev/null; done; sleep 0.5; shot emoji-scrolled; combo enter; ok "emoji: below the seven visible rows" "$(copied)" "$(in_box 'cat /tmp/none 2>/dev/null'; sed -n 91p "$WAYLAND_SHELL_EMOJI" | cut -f1)"
+  # Recently used emoji appear first, weighted by use, and do not duplicate while searching
+  rm -f "$used"
+  emoji; combo enter
+  emoji; key "red heart"; combo enter
+  emoji; key "red heart"; combo enter
+  emoji; key "rocket"; combo enter
+  emoji; shot emoji-recent; combo enter; ok "emoji: most used comes first" "$(copied)" ❤️
+  emoji; combo down; combo right; combo enter; ok "emoji: down from recently used enters all emoji" "$(copied)" "$(sed -n 2p "$WAYLAND_SHELL_EMOJI" | cut -f1)"
+  emoji; key "rocket"; combo enter; ok "emoji: recently used matches search" "$(copied)" 🚀
+  emoji; key "rocket"; combo right; combo enter; ok "emoji: searching hides the duplicate shortcut" "$([ "$(copied)" != "🚀" ] && echo ok)" ok
   bg 'printf "%s\n" "{\"row\":{\"id\":\"a\",\"icon\":{\"text\":\"A\"}}}" "{\"row\":{\"id\":\"b\",\"icon\":{\"text\":\"B\"}}}" "{\"row\":{\"id\":\"c\",\"icon\":{\"text\":\"C\"}}}" | $1 pick --grid --columns 2'; combo down; combo enter; ok "a grid of a script, with 2 columns" "$(out)" c
   typed emoji; key "grinning cat"; combo enter 0.8; combo enter 0.3; ok "emoji: pasted into the window below" "$(in_box 'cat /tmp/sbx/typed')" 😺
 }

@@ -18,15 +18,27 @@ type History = BTreeMap<String, BTreeMap<i64, u32>>;
 /// Two launches at once would lose one of them
 static WRITING: Mutex<()> = Mutex::new(());
 
-fn file() -> PathBuf { glib::user_state_dir().join("wayland-shell/launches.json") }
+fn file() -> PathBuf { state("launches.json") }
+/// A file that only this machine has, and only the user can read
+pub fn state(name: &str) -> PathBuf { glib::user_state_dir().join("wayland-shell").join(name) }
 fn rofi() -> PathBuf { glib::user_cache_dir().join("rofi3.druncache") }
 fn today() -> i64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64 / 86400) }
+
+/// The same for something else that is used, such as an emoji. It has no history from before
+pub fn used(file: &Path) -> HashMap<String, f64> { weigh(&load(file, Path::new(""), today()), today()) }
+pub fn use_it(file: &Path, id: &str) {
+    let _writing = WRITING.lock().expect("writing");
+    if let Err(error) = add(file, Path::new(""), id, today()) { eprintln!("{} is not written: {error}", file.display()) }
+}
 
 /// How much each program is used, from 0 to 1. Taken once for each opening, so the order cannot change while it is shown
 pub fn weights() -> HashMap<String, f64> {
     let today = today();
+    weigh(&load(&file(), &rofi(), today), today)
+}
+fn weigh(history: &History, today: i64) -> HashMap<String, f64> {
     let score = |days| { let score = score(days, today); score / (score + MIDDLE) };
-    load(&file(), &rofi(), today).iter().map(|(id, days)| (id.clone(), score(days))).collect()
+    history.iter().map(|(id, days)| (id.clone(), score(days))).collect()
 }
 
 /// The most used first. All others keep their order after them
@@ -185,6 +197,18 @@ mod tests {
         let (then, late) = (load(&file, &rofi, NOW), NOW + 13);
         assert!(score(&then["new.desktop"], late) > score(&then["a.desktop"], late));
         assert!(score(&then["a.desktop"], NOW) > 0.7);
+        clean(&rofi);
+    }
+
+    #[test]
+    fn other_things_that_are_used() {
+        let (file, rofi) = paths("emoji");
+        assert!(used(&file).is_empty() && !file.exists());
+        for id in ["a", "b", "b", "c", "b"] { use_it(&file, id) }
+        let weights = used(&file);
+        assert!(weights["b"] > weights["a"] && weights["a"] == weights["c"] && weights.len() == 3);
+        assert_eq!(fs::metadata(&file).expect("file").permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(file.parent().expect("dir")).expect("dir").permissions().mode() & 0o777, 0o700);
         clean(&rofi);
     }
 
