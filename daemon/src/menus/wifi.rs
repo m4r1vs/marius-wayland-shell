@@ -443,8 +443,8 @@ impl Menu {
             _ => None,
         };
         if !waits { rows.push(Row { icon: Icon::name("wifi-off"), state: vec![State::Urgent], ..Row::new("disable", "Disable Wi-Fi") }) }
-        let (busy, body) = (self.scan.is_some(), text.is_none().then(|| self.way(&networks)));
-        (View { busy, scan: busy, body, text: text.map(String::from), ..main }, rows)
+        let body = text.is_none().then(|| self.way(&networks));
+        (View { body, text: text.map(String::from), ..main }, rows)
     }
 
     fn row(&self, n: &Network, other: Option<&[u8]>) -> Row {
@@ -837,7 +837,7 @@ mod tests {
         assert!(matches!(told(&mut menu).as_slice(), [ToShell::Set(_)]));
         assert_eq!((titles(&menu)[2], row(&menu, "Guest").icon.as_ref().and_then(|i| i.name.as_deref())), ("Guest", Some("wifi-4")));
         change(&mut menu, WLAN, WIRELESS, &[("LastScan", 2i64.to_variant())]);
-        assert!(told(&mut menu).iter().any(|m| matches!(m, ToShell::Done(_))), "the end of a scan is no new page, as that would take a question back");
+        assert!(told(&mut menu).iter().all(|m| !matches!(m, ToShell::View(_))), "the end of a scan is no new page, as that would take a question back");
         assert_eq!(titles(&menu)[1], "Guest");
     }
 
@@ -1028,7 +1028,7 @@ mod tests {
         told(&mut menu);
         assert_eq!((orders(&mut menu), page(&menu).id.as_str()), (vec![Order::Scan { device: WLAN.into() }], "main"));
         // The row that turns it off would be the only one, and one Enter too many turns it off again
-        assert_eq!((titles(&menu), page(&menu).text.as_deref(), page(&menu).busy), (vec![], Some("Scanning…"), true));
+        assert_eq!((titles(&menu), page(&menu).text.as_deref(), page(&menu).busy, page(&menu).scan), (vec![], Some("Scanning…"), false, false));
         menu.done(Done::Scan(Err(Fault { name: "x".into(), text: "it scans already".into() })));
         change(&mut menu, WLAN, WIRELESS, &[("LastScan", (-1i64).to_variant())]);
         told(&mut menu);
@@ -1066,12 +1066,12 @@ mod tests {
     #[test]
     fn what_is_missing() {
         let mut menu = with(world(30, &[]), &[]);
-        assert_eq!((page(&menu).busy, page(&menu).text.as_deref(), titles(&menu)), (true, Some("Scanning…"), vec![]));
+        assert_eq!((page(&menu).busy, page(&menu).scan, page(&menu).text.as_deref(), titles(&menu)), (false, false, Some("Scanning…"), vec![]));
         menu.done(Done::Scan(Err(Fault { name: "x".into(), text: "x".into() })));
         menu.scan = menu.scan.map(|(since, before)| (since - SCAN, before));
         menu.time();
         told(&mut menu);
-        assert_eq!((page(&menu).busy, page(&menu).text.as_deref(), titles(&menu)), (false, Some("No networks"), vec!["Disable Wi-Fi"]));
+        assert_eq!((page(&menu).busy, page(&menu).scan, page(&menu).text.as_deref(), titles(&menu)), (false, false, Some("No networks"), vec!["Disable Wi-Fi"]));
         menu.signal(Signal::Removed { path: WLAN.into(), interfaces: vec![DEVICE.into(), WIRELESS.into()] });
         told(&mut menu);
         assert_eq!(page(&menu).empty.as_deref(), Some(NO_ADAPTER));
