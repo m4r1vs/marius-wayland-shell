@@ -26,7 +26,10 @@ in
       root = ../.;
       fileset = lib.fileset.unions [../protocol ../cli ../daemon ../demo ../Cargo.toml ../Cargo.lock ../docs/PROTOCOL.md ../test/fake-bin (lib.fileset.maybeMissing ../test/fixtures)];
     };
-    cargoLock.lockFile = ../Cargo.lock;
+    cargoLock = {
+      lockFile = ../Cargo.lock;
+      outputHashes."markdown-reformed-0.1.0" = "sha256-KVaQIT7Pfk+dhn5vvhDcO36iDqfuWsMi1TKPE9WyQlo=";
+    };
     nativeBuildInputs = [pkg-config wrapGAppsHook4];
     buildInputs = [gtk4 gtk4-layer-shell librsvg];
     env.WAYLAND_SHELL_EMOJI = emoji;

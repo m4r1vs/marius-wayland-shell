@@ -5,6 +5,7 @@ mod canvas;
 mod cell;
 mod chart;
 mod history;
+mod markdown;
 mod menus;
 mod meter;
 mod pane;
@@ -28,7 +29,16 @@ fn style(theme: &str) -> Option<String> {
     pane::set_theme(dark, map);
     let vars: String = roles.iter().filter_map(|(role, color)| Some(format!("--{role}:{};", color.as_str()?))).collect();
     // Behind pictures with transparent parts, whatever the mode is
-    let paper = format!("--paper:{};--night:{};", json["light"]["surface"].as_str().unwrap_or("#fff"), json["dark"]["surface-container-high"].as_str().unwrap_or("#222"));
+    let paper = format!(
+        "--paper:{};--night:{};--md-card:{};",
+        json["light"]["surface"].as_str().unwrap_or("#fff"),
+        json["dark"]["surface-container-high"].as_str().unwrap_or("#222"),
+        if dark {
+            json["dark"]["surface-container-high"].as_str().unwrap_or("#262b26")
+        } else {
+            json["light"]["surface-container-lowest"].as_str().unwrap_or("#ffffff")
+        }
+    );
     let font = env::var("WAYLAND_SHELL_FONT").unwrap_or_else(|_| "sans-serif".into());
     Some(format!(":root {{ {vars} {paper} --corners: {}; }}\n* {{ font-family: {font}, \"Symbols Nerd Font\"; }}\n{}", motion().corners, include_str!("style.css")))
 }
@@ -64,6 +74,7 @@ fn main() -> glib::ExitCode {
         let (window, events) = async_channel::unbounded();
         let warm = window.clone();
         if let Err(error) = server::listen(window) { eprintln!("{error}"); std::process::exit(1) }
+        markdown::warm_up();
         thread::spawn(move || { let mut rows = history::order(menus::read_apps(), &history::weights()); rows.truncate(12); let _ = warm.send_blocking(server::Event::Warm(rows)); });
         glib::spawn_future_local(async move {
             let _keep = theme;

@@ -1,5 +1,5 @@
 //! The block of a page that is there to be read: a result, or what the page is about.
-use crate::{blob::{Blob, Shape}, cell::glyph, chart::Chart, meter::{Line, Meter, MeterKind, Ring, Signal}};
+use crate::{blob::{Blob, Shape}, cell::{Images, glyph}, chart::Chart, markdown, meter::{Line, Meter, MeterKind, Ring, Signal}, pane::theme_version};
 use gtk4::{glib, graphene, gsk, pango::{self, EllipsizeMode, WrapMode}, prelude::*, subclass::prelude::*};
 use protocol::{Form, Level, Link, Mark, Part, Size, State};
 use std::{borrow::Cow, cell::{OnceCell, RefCell}};
@@ -76,6 +76,9 @@ pub struct Body {
     caption: gtk4::Label,
     /// One for each size. GTK only reads the style of a changed class in the next frame, and the height is needed now
     texts: [gtk4::Label; 4],
+    /// Rendered Markdown when `body.markdown` is true
+    md: gtk4::Box,
+    images: Images,
     page: Page,
     /// The text to compare with and its caption
     before: gtk4::Label,
@@ -90,7 +93,7 @@ pub struct Body {
     progress: OnceCell<Meter>,
     chart: Chart,
     texts_box: gtk4::Box,
-    shown: RefCell<Option<protocol::Body>>,
+    shown: RefCell<(u64, Option<protocol::Body>)>,
 }
 
 /// The widgets of a part, with the line that leads to it
@@ -167,7 +170,7 @@ pub fn cut(text: &str, (lines, letters): (usize, usize)) -> Cow<'_, str> {
 }
 
 impl Body {
-    pub fn new() -> Self {
+    pub fn new(images: Images) -> Self {
         let cookie = Blob::new(Shape { lobes: 9, size: TILE as f64, depth: 0.06, turn: 0.0 });
         cookie.set_size_request(TILE, TILE);
         let tile = gtk4::Overlay::builder().css_classes(["about"]).child(&cookie).valign(gtk4::Align::Start).overflow(gtk4::Overflow::Hidden).build();
@@ -199,6 +202,8 @@ impl Body {
             page.append(&text);
             text
         });
+        let md = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).css_classes(["md", "md-wide"]).hexpand(true).visible(false).build();
+        page.append(&md);
         let scroll = gtk4::ScrolledWindow::builder().child(&page).vscrollbar_policy(gtk4::PolicyType::External).hscrollbar_policy(gtk4::PolicyType::External).focusable(false).build();
         let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(4).hexpand(true).valign(gtk4::Align::Center).build();
         let parts = gtk4::Box::builder().css_classes(["parts"]).visible(false).build();
@@ -211,12 +216,16 @@ impl Body {
         let root = gtk4::Box::builder().css_classes(["body"]).orientation(gtk4::Orientation::Vertical).spacing(SPACE).visible(false).build();
         root.append(&top);
         root.append(&chart);
-        Self { root, tile, cookie, sign, image, caption, texts: sizes, page, before, was, captions, detail, scroll, parts, things: RefCell::default(), progress: OnceCell::new(), chart, texts_box: texts, shown: RefCell::default() }
+        Self { root, tile, cookie, sign, image, caption, texts: sizes, md, images, page, before, was, captions, detail, scroll, parts, things: RefCell::default(), progress: OnceCell::new(), chart, texts_box: texts, shown: RefCell::default() }
     }
 
     pub fn show(&self, body: Option<&protocol::Body>) {
-        if self.shown.borrow().as_ref() == body { return }
-        let before = self.shown.replace(body.cloned()).map(|old| old.parts).unwrap_or_default();
+        let version = theme_version();
+        {
+            let cur = self.shown.borrow();
+            if cur.0 == version && cur.1.as_ref() == body { return }
+        }
+        let before = self.shown.replace((version, body.cloned())).1.map(|old| old.parts).unwrap_or_default();
         let new = body.map_or(&[][..], |body| &body.parts);
         self.parts.set_visible(!new.is_empty());
         let mut things = self.things.borrow_mut();
@@ -256,21 +265,33 @@ impl Body {
         for both in [self.page.upcast_ref::<gtk4::Box>(), &self.captions] { both.set_homogeneous(before.is_some()) }
         self.captions.set_visible(self.was.get_visible() || self.caption.get_visible());
         let here = match size(body) { _ if before.is_some() && !body.mono => 0, _ if body.mono => 3, Size::Large => 2, Size::Auto => 1, Size::Small => 0 };
-        let text = body.text.as_deref().map(|text| cut(text, MOST).into_owned());
-        let limit = text.as_deref().map_or(0, str::len);
-        for (n, label) in self.texts.iter().enumerate() { set(label, text.as_ref().filter(|_| n == here)) }
-        let marks = |mark: Mark| body.marks.iter().filter(move |m| m.mark == mark && m.from < m.to && m.from < limit).map(move |m| (m.from, m.to.min(limit)));
-        *self.page.imp().marks.borrow_mut() = marks(Mark::Added).collect();
-        *self.page.imp().label.borrow_mut() = Some(self.texts[here].clone());
-        let struck = pango::AttrList::new();
-        for (from, to) in marks(Mark::Removed) {
-            let on = |mut a: pango::Attribute| { a.set_start_index(from as u32); a.set_end_index(to as u32); struck.insert(a) };
-            on(pango::AttrInt::new_strikethrough(true).into());
-            on(pango::AttrInt::new_foreground_alpha(0x7fff).into());
+        let use_md = body.markdown && before.is_none() && body.text.as_deref().is_some_and(|t| !t.trim().is_empty());
+        while let Some(child) = self.md.first_child() { self.md.remove(&child) }
+        self.md.set_visible(use_md);
+        if use_md {
+            for label in &self.texts { label.set_visible(false) }
+            *self.page.imp().marks.borrow_mut() = vec![];
+            *self.page.imp().label.borrow_mut() = None;
+            let opts = markdown::Options { width: 720, wide: true, find: body.find.clone(), images: body.images.clone() };
+            markdown::render_sync(&self.md, body.text.as_deref().unwrap_or_default(), &opts, &self.images);
+            self.scroll.set_visible(true);
+        } else {
+            let text = body.text.as_deref().map(|text| cut(text, MOST).into_owned());
+            let limit = text.as_deref().map_or(0, str::len);
+            for (n, label) in self.texts.iter().enumerate() { set(label, text.as_ref().filter(|_| n == here)) }
+            let marks = |mark: Mark| body.marks.iter().filter(move |m| m.mark == mark && m.from < m.to && m.from < limit).map(move |m| (m.from, m.to.min(limit)));
+            *self.page.imp().marks.borrow_mut() = marks(Mark::Added).collect();
+            *self.page.imp().label.borrow_mut() = Some(self.texts[here].clone());
+            let struck = pango::AttrList::new();
+            for (from, to) in marks(Mark::Removed) {
+                let on = |mut a: pango::Attribute| { a.set_start_index(from as u32); a.set_end_index(to as u32); struck.insert(a) };
+                on(pango::AttrInt::new_strikethrough(true).into());
+                on(pango::AttrInt::new_foreground_alpha(0x7fff).into());
+            }
+            self.texts[here].set_attributes(Some(&struck));
+            self.scroll.set_visible(self.texts[here].get_visible());
         }
-        self.texts[here].set_attributes(Some(&struck));
         self.page.queue_draw();
-        self.scroll.set_visible(self.texts[here].get_visible());
         self.scroll.vadjustment().set_value(0.0);
         self.tile.set_visible(body.icon.is_some());
         let icon = body.icon.clone().unwrap_or_default();
@@ -296,7 +317,11 @@ impl Body {
             // A scrolled window does not know how high its text is with this width
             let inside = width - 2 * PAD - if self.tile.get_visible() { TILE + SPACE } else { 0 };
             let inside = if self.before.get_visible() { (inside - APART) / 2 } else { inside };
-            let text = self.texts.iter().chain([&self.before]).filter(|t| t.get_visible()).map(|t| t.measure(vertical, inside.max(t.measure(gtk4::Orientation::Horizontal, -1).0)).1).max().unwrap_or(0);
+            let text = if self.md.get_visible() {
+                self.md.measure(vertical, inside.max(1)).1
+            } else {
+                self.texts.iter().chain([&self.before]).filter(|t| t.get_visible()).map(|t| t.measure(vertical, inside.max(t.measure(gtk4::Orientation::Horizontal, -1).0)).1).max().unwrap_or(0)
+            };
             self.scroll.set_height_request(0);
             let rest = self.root.measure(vertical, width).1;
             self.scroll.set_height_request(text.min((most - rest).max(LEAST)));

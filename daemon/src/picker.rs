@@ -267,7 +267,7 @@ impl Picker {
         both.append(&stage);
         both.append(&pane.root);
         let panel = gtk4::Box::builder().css_classes(["panel"]).orientation(gtk4::Orientation::Vertical).build();
-        let body = Block::new();
+        let body = Block::new(images.clone());
         let footer = gtk4::Box::builder().css_classes(["footer"]).spacing(8).halign(gtk4::Align::End).height_request(FOOTER).visible(false).build();
         let mut chips: Vec<Chip> = (0..6).map(|_| {
             let chip = Chip { root: gtk4::Box::builder().css_classes(["chip"]).spacing(6).valign(gtk4::Align::Center).build(), label: gtk4::Label::builder().max_width_chars(24).ellipsize(gtk4::pango::EllipsizeMode::End).build(), key: gtk4::Label::builder().css_classes(["key"]).build() };
@@ -705,8 +705,8 @@ impl Picker {
             Key::Page_Down => self.leaf(true),
             Key::Page_Up => self.leaf(false),
             // Not with Ctrl, which empties the field
-            Key::d if mods == gdk::ModifierType::ALT_MASK && self.pane.leaf(true) => {}
-            Key::u if mods == gdk::ModifierType::ALT_MASK && self.pane.leaf(false) => {}
+            Key::d if mods == gdk::ModifierType::ALT_MASK && (self.pane.leaf(true) || self.body.leaf(true)) => {}
+            Key::u if mods == gdk::ModifierType::ALT_MASK && (self.pane.leaf(false) || self.body.leaf(false)) => {}
             // The cursor in the text first, and the selection if it cannot go further or is what was moved last
             Key::Right if columns > 1 && (stepped || self.text.position() >= self.text.text().chars().count() as i32) => self.step(1),
             Key::Left if columns > 1 && (stepped || self.text.position() == 0) => self.step(-1),
@@ -1092,10 +1092,11 @@ impl Picker {
     }
 
     /// Above and below the rows in the panel
-    fn others(&self, inside: i32) -> i32 {
+    fn others(&self, inside: i32, text_only: bool) -> i32 {
         let note = if self.note.get_visible() { self.note.measure(gtk4::Orientation::Vertical, inside).1 } else { 0 };
         let footer = if self.footer.get_visible() { FOOTER } else { 0 };
-        note + footer + self.body.height(inside, self.canvas.size().1 * 2 / 5)
+        let max_body = if text_only { self.canvas.size().1 * 3 / 4 } else { self.canvas.size().1 * 2 / 5 };
+        note + footer + self.body.height(inside, max_body)
     }
 
     /// After any change of rows, view or text
@@ -1135,7 +1136,7 @@ impl Picker {
             let m = &mut *guard;
             let (width, inside) = m.wide();
             let field = if self.hint.get_visible() { SEARCH_HINT } else { SEARCH };
-            m.room = (m.monitor.1 - self.canvas.top(m.monitor.1) - field - if m.grid() { 4 } else { 3 } * PAD as i32 - self.others(width - 2 * PAD as i32) - EDGE) as f64;
+            m.room = (m.monitor.1 - self.canvas.top(m.monitor.1) - field - if m.grid() { 4 } else { 3 } * PAD as i32 - self.others(width - 2 * PAD as i32, m.view.layout == Layout::Text) - EDGE) as f64;
             self.content.set_width_request(width);
             m.width = inside;
             m.wheel = false;

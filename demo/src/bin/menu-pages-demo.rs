@@ -124,6 +124,15 @@ const PAGES: &[(&str, &str)] = &[
     ("preview", r#"
 {"view": {"id": "main", "preview": true, "placeholder": "Merge Requests…", "icon": {"name": "code"}}}
 {"rows": [{"id": "mr:1", "title": "Refactor theme tokens", "subtitle": "ui · !42", "steps": [{"state": "done", "label": "build"}, {"state": "done", "label": "test"}, {"state": "failed", "label": "lint"}]}, {"id": "mr:2", "title": "Add battery telemetry", "subtitle": "sys · !43", "steps": [{"state": "done", "label": "build"}, {"state": "running", "label": "test"}, {"state": "waiting", "label": "deploy"}]}]}"#),
+    ("markdown-preview", r#"
+{"view": {"id": "main", "preview": true, "placeholder": "Notes…", "icon": {"name": "obsidian"}}}
+{"rows": [{"id": "n1", "title": "Field Notes", "subtitle": "Journal", "section": "Last 24 Hours"}, {"id": "n2", "title": "German Hyphenation", "subtitle": "Archive", "section": "Last 7 Days"}]}"#),
+    ("markdown-text", r#"
+{"view": {"id": "main", "layout": "text", "input": "none", "width": "wide", "placeholder": "Answer", "icon": {"name": "message"}}}
+"#),
+    ("md-file", r#"
+{"view": {"id": "main", "preview": true, "placeholder": "Document…", "icon": {"name": "obsidian"}}}
+{"rows": [{"id": "doc", "title": "Document", "subtitle": "Markdown"}]}"#),
     ("icons", ""),
 ];
 
@@ -185,6 +194,33 @@ fn main() {
         "found" => { thread::spawn(|| { thread::sleep(Duration::from_millis(900)); say(r#"{"set": [{"id": "docs", "title": "~/Documents", "icon": {"name": "folder"}}, {"id": "pics", "title": "~/Pictures", "icon": {"name": "folder"}}]}"#) }); }
         "early" => { thread::sleep(Duration::from_millis(25)); say(r#"{"rows": [{"id": "a", "title": "A Note"}, {"id": "b", "title": "Another One"}]}"#) }
         "leaves" => { thread::spawn(|| { thread::sleep(Duration::from_millis(1200)); send(ToShell::Remove(vec!["gone".into()])); }); }
+        "markdown-text" => {
+            let text = concat!(
+                "# Editorial Answer\n\n",
+                "The keeper of the northern lamp counted the swells before breakfast, as she had every morning since the autumn storms. ",
+                "Inline math $E = mc^2$ sits on the baseline beside **bold**, *italic*, ~~struck~~, and `code`.\n\n",
+                "$$\n\\bar{v} = \\frac{1}{n} \\sum_{i=1}^{n} \\frac{d_i}{t_i}\n$$\n\n",
+                "> [!TIP]\n> Shared between every menu via `Body.markdown`.\n\n",
+                "```rust\nfn greet(name: &str) -> String {\n    format!(\"Hello, {name}!\")\n}\n```\n\n",
+                "| Mode | Power | Runtime |\n|:--|--:|--:|\n| Saver | 6 W | 11 h |\n| Balanced | 11 W | 6 h |\n"
+            );
+            send(ToShell::View(Box::new(View {
+                id: "main".into(),
+                layout: Layout::Text,
+                input: Input::None,
+                width: Width::Wide,
+                placeholder: Some("Editorial Answer".into()),
+                icon: Icon::name("message"),
+                body: Some(Body {
+                    caption: Some("Shared Markdown renderer".into()),
+                    text: Some(text.into()),
+                    markdown: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })));
+            send(ToShell::Done(Empty {}));
+        }
         "icons" => {
             send(ToShell::View(Box::new(View { id: "main".into(), columns: 3, placeholder: Some("Icon…".into()), ..Default::default() })));
             let names: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!("../../../daemon/src/icons.json")).expect("icons");
@@ -242,6 +278,65 @@ fn main() {
                     ..Default::default()
                 }))),
             };
+        }
+        if let (FromShell::Select(sel), "markdown-preview") = (&event, page) {
+            let (title, caption, facts, text, find) = match sel.id.as_str() {
+                "n2" => (
+                    "German Hyphenation",
+                    "Archive  ·  Edited 3 days ago",
+                    vec![Fact { icon: None, label: Some("Sprache".into()), value: "Deutsch".into() }],
+                    concat!(
+                        "Die Überprüfung der Energieversorgung im Dauerbetrieb zeigt eine gleichmäßige Entladungskurve ",
+                        "ohne plötzliche Spannungseinbrüche. Mit ==Hervorhebungen==, [[Projekte/Notizen|Verweisen]] und #hardware/akku.\n\n",
+                        "> [!CAUTION]\n> Keine ungesicherten Werte übernehmen.\n"
+                    ),
+                    vec![],
+                ),
+                _ => (
+                    "Field Notes",
+                    "Journal  ·  Edited 2 h ago",
+                    vec![
+                        Fact { icon: None, label: None, value: "#editorial #design".into() },
+                        Fact { icon: Icon::name("checked"), label: None, value: "1 of 2 done".into() },
+                    ],
+                    concat!(
+                        "Notes with **bold**, *italic*, ==highlighted==, `inline_code`, $x^2 + y^2 = r^2$, [[Harbour|harbour log]], and #notes/daily.\n\n",
+                        "- [x] Verify native math layout\n- [ ] Check hyphenated justification\n\n",
+                        "> [!NOTE]\n> Callouts and quotes match the editorial stylesheet.\n\n",
+                        "```sh\n# Print the tide table\nfor day in mon tue wed; do\n  echo \"$day\"\ndone\n```\n\n",
+                        "| Column | Value |\n|:--|--:|\n| Height | 4.2 m |\n| Swell | calm |\n\n",
+                        "![Local diagram](face.png)\n\n",
+                        "![Blocked remote](https://example.org/blocked.png)\n"
+                    ),
+                    vec!["highlighted".into()],
+                ),
+            };
+            let mut images = std::collections::BTreeMap::new();
+            let face = PathBuf::from(&dir).join("face.png");
+            if face.is_file() { images.insert("face.png".into(), face); }
+            send(ToShell::Preview(Box::new(Preview {
+                id: sel.id.clone(),
+                caption: Some(caption.into()),
+                title: Some(title.into()),
+                facts,
+                text: Some(text.into()),
+                markdown: true,
+                find,
+                images,
+                ..Default::default()
+            })));
+        }
+        if let (FromShell::Select(sel), "md-file") = (&event, page) {
+            let file_path = args.get(1).cloned().unwrap_or_default();
+            let content = std::fs::read_to_string(&file_path).unwrap_or_else(|e| format!("Failed to read {file_path}: {e}"));
+            let title = PathBuf::from(&file_path).file_name().and_then(|n| n.to_str()).unwrap_or("Document").to_string();
+            send(ToShell::Preview(Box::new(Preview {
+                id: sel.id.clone(),
+                caption: Some(title),
+                text: Some(content),
+                markdown: true,
+                ..Default::default()
+            })));
         }
         // Two pages, opened on the second one
         if let (FromShell::Back(_), "direct") = (&event, page) { say(r#"{"view": {"id": "main", "placeholder": "All Devices…"}}"#); say(r#"{"set": [{"id": "in", "title": "A Device"}]}"#) }

@@ -1,6 +1,6 @@
 //! What is beside the list: a preview of the selected row. It keeps what it shows until there is something for the next
 //! row, so it never is empty in between, and only what one can see is made at once.
-use crate::{cell::{Images, glyph}, spring::*, steps::Steps};
+use crate::{cell::{Images, glyph}, markdown, spring::*, steps::Steps};
 use gtk4::{gdk_pixbuf, glib, graphene, pango::{EllipsizeMode, WrapMode}, prelude::*};
 use protocol::{Entry, Preview, Step};
 use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path, rc::Rc, time::{Duration, SystemTime}};
@@ -27,7 +27,6 @@ pub fn set_theme(dark: bool, roles: HashMap<String, String>) {
     });
 }
 pub fn color(role: &str) -> String { THEME.with_borrow(|(_, _, all)| all.get(role).cloned()).unwrap_or_else(|| "#888888".into()) }
-#[allow(dead_code)]
 pub fn is_dark() -> bool { THEME.with_borrow(|(dark, _, _)| *dark) }
 pub fn theme_version() -> u64 { THEME.with_borrow(|(_, version, _)| *version) }
 
@@ -41,7 +40,7 @@ pub struct Pane {
     /// The lines with a state, to change them where they are
     entries: RefCell<Vec<Lines>>,
     /// A newer preview ends what is still to be done for an older one
-    turn: Cell<u64>,
+    turn: Rc<Cell<u64>>,
     fade: Cell<Spring>,
     shown_at: Cell<i64>,
     at: Cell<Spring>,
@@ -92,7 +91,7 @@ impl Pane {
         let root = gtk4::Overlay::builder().css_classes(["pane"]).child(&scroll).overflow(gtk4::Overflow::Hidden).visible(false).build();
         root.add_overlay(&more);
         let still = |kind| Cell::new(Spring::new(0.0, kind));
-        let this = Rc::new(Self { root, scroll, page, more, images, shown: RefCell::default(), entries: RefCell::default(), turn: Cell::new(0), fade: Cell::new(Spring::new(1.0, EFFECTS)), shown_at: Cell::new(0), at: still(SCROLL), last: Cell::new(0), ticking: Cell::new(false), clock: RefCell::new(None), width: Cell::new(0) });
+        let this = Rc::new(Self { root, scroll, page, more, images, shown: RefCell::default(), entries: RefCell::default(), turn: Rc::new(Cell::new(0)), fade: Cell::new(Spring::new(1.0, EFFECTS)), shown_at: Cell::new(0), at: still(SCROLL), last: Cell::new(0), ticking: Cell::new(false), clock: RefCell::new(None), width: Cell::new(0) });
         // Whether there is more below
         for signal in ["value-changed", "changed"] {
             this.scroll.vadjustment().connect_local(signal, false, glib::clone!(#[weak] this, #[upgrade_or] None, move |_| {
@@ -122,7 +121,7 @@ impl Pane {
         self.entries.borrow_mut().clear();
         let text = |class: &str, text: &Option<String>| if let Some(text) = text.as_deref().filter(|t| !t.is_empty()) { let l = label(class); l.set_text(text); self.page.append(&l) };
         text("pane-caption", &new.caption);
-        text("pane-title", &new.title);
+        text(if new.markdown { "pane-title md-title" } else { "pane-title" }, &new.title);
         self.facts(&new);
         if let Some(path) = &new.image { self.picture(path) }
         self.lines(&new);
@@ -130,7 +129,17 @@ impl Pane {
         let plain = plain.char_indices().nth(MOST).map_or(plain, |(at, _)| &plain[..at]);
         let mut mark = None;
         if !plain.trim().is_empty() {
-            if new.mono {
+            if new.markdown {
+                let width = self.width.get();
+                let wide = width >= 650;
+                let md = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .css_classes(if wide { ["md", "md-wide"] } else { ["md", "md-narrow"] })
+                    .build();
+                self.page.append(&md);
+                let opts = markdown::Options { width, wide, find: new.find.clone(), images: new.images.clone() };
+                mark = markdown::render_incremental(&md, plain, opts, &self.images, self.turn.clone(), self.turn.get());
+            } else if new.mono {
                 let l = label("code");
                 l.set_wrap_mode(WrapMode::Char);
                 let trimmed = plain.trim_end();
