@@ -75,6 +75,15 @@ part() {
   bluez; find frame; combo enter 3; shot bluetooth-no-profile; did "paired and connected, although nothing can use it" "Pair $id:06,set Trusted on,Connect $id:06"
   bluez; find phone; combo right; combo enter 1; combo esc 0.6; did "closing the window cancels a question" "Pair $id:01,refused org.bluez.Error.Canceled,StopDiscovery,discovery ended"; ok "without a notification" "$(notified)" ""
 
+  # Without another agent BlueZ asks ours about everybody. Who was not picked gets a no, and the window does not even show it
+  local refused="org.bluez.Error.Rejected" gamepad=AA:00:00:00:00:04
+  bluez; open; shot bluetooth-before
+  for what in RequestConfirmation RequestAuthorization RequestPinCode AuthorizeService; do radio Ask string:$what string:$gamepad; done; radio Ask string:AuthorizeService string:AA:00:00:00:00:02
+  did "devices that nobody has picked are refused" "RequestConfirmation $refused,RequestAuthorization $refused,RequestPinCode $refused,AuthorizeService $refused,AuthorizeService $refused"; shot bluetooth-asked; ok "and nothing is seen of them" "$(same bluetooth-before bluetooth-asked)" 0
+  bluez; find phone; combo enter 1; radio Ask string:RequestConfirmation string:$gamepad; combo enter 1.2; did "nor do they take the question of another one" "Pair $id:01,RequestConfirmation $refused,answer confirm yes,set Trusted on,Connect $id:01"
+  bluez; open; key scan; combo enter 1; in_box '"$PY" -I '"$W"'/test/lock.py 1.6 & sleep 0.8; $1 get' | jq -r '.states | "\(.locked) \(.menu)"' >"$SHOTS/locked"; ok "it closes when the session is locked" "$(<"$SHOTS/locked")" "true "
+  ok "and its agent and scan end behind the lock" "$(in_box 'tail -n 3 $XDG_RUNTIME_DIR/bluez.calls' | LC_ALL=C sort | paste -sd,)" "StopDiscovery,UnregisterAgent,discovery ended"; sleep 1; calls >/dev/null
+
   # Devices and the adapter come and go
   bluez; open; combo enter; radio Drop string:AA:00:00:00:00:01; shot bluetooth-dropped; radio Join string:AA:00:00:00:00:01; radio Battery string:AA:00:00:00:00:01 int32:12; shot bluetooth-battery
   radio Leave string:AA:00:00:00:00:01; shot bluetooth-gone; ok "a device that goes while its page is open" "$(state menu)" bluetooth

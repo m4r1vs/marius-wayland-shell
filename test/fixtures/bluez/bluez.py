@@ -4,6 +4,7 @@ do where that matters: the agent is the one of whoever calls Pair, a discovery b
 What it was asked to do is in `bluez.calls` in the runtime directory, one line for each call. rfkill.state of the fake
 rfkill decides whether the adapter can be turned on. A test changes the rest with methods of org.example.Radio, like
     dbus-send --system --print-reply --dest=org.bluez / org.example.Radio.Leave string:AA:00:00:00:00:01
+or with Ask, when a device that nobody has picked wants something from the default agent, which is the first one, as in src/agent.c.
 Parameters: {"adapter": false} without one, {"powered": false} with one that is off, and {"hides": true} takes it off the bus
 while it is blocked, as some laptops do. {"scan": 700}: so long takes the start of a discovery,
 and {"set": 900} so long to change a property of the adapter"""
@@ -260,7 +261,7 @@ class Device(DBusMockObject):
         if self.props[DEVICE]["Paired"]:
             return fail(error("AlreadyExists", "Already Exists"))
         self.pairing = (done, fail)
-        # That of the caller and no other one: there is no default agent here
+        # That of the caller and no other one
         agent, capability = STATE["agents"].get(sender, (None, "NoInputNoOutput"))
         wants = self.about().get("pair", "none")
         if wants != "none" and capability == "NoInputNoOutput":
@@ -333,6 +334,17 @@ def Leave(_self, address):
     """A device goes out of reach for good, as BlueZ forgets one that was only found"""
     if the(address):
         vanish(path_of(address))
+
+
+@dbus.service.method(RADIO, in_signature="ss", out_signature="")
+def Ask(_self, method, address):
+    if not STATE["agents"]:
+        told(f"{method} without an agent")
+        return
+    owner, (path, _) = next(iter(STATE["agents"].items()))
+    agent = dbus.Interface(mockobject.objects["/"].connection.get_object(owner, path, introspect=False), AGENT)
+    more = {"RequestConfirmation": [dbus.UInt32(123456)], "AuthorizeService": ["00001124-0000-1000-8000-00805f9b34fb"]}.get(method, [])
+    getattr(agent, method)(dbus.ObjectPath(path_of(address)), *more, timeout=60, reply_handler=lambda *_: told(f"{method} yes"), error_handler=lambda problem: told(f"{method} {problem.get_dbus_name()}"))
 
 
 @dbus.service.method(RADIO, in_signature="s", out_signature="")

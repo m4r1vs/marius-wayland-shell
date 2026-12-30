@@ -473,17 +473,19 @@ impl Menu {
 
     // ---- Pairing with a code
 
-    /// Something that BlueZ wants from the agent. `None` if it gets its answer later
+    /// Something that BlueZ wants from the agent. `None` if it gets its answer later. Where no other program has an agent,
+    /// BlueZ makes ours the default one, which it also asks about devices that come by themselves. Those get the answer that
+    /// they would get without us: only what was started here is asked about or allowed
     fn asked(&mut self, method: &str, args: &glib::Variant) -> Option<Reply> {
         let arg = |n: usize| (args.n_children() > n).then(|| args.child_value(n));
         let words = |n| arg(n).and_then(|v| v.str().map(String::from)).unwrap_or_default();
         let digits = || format!("{:06}", arg(1).and_then(|v| v.get::<u32>()).unwrap_or_default());
         let path = words(0);
-        let known = self.device(&path);
+        let doing = self.doing(&path);
         let kind = match method {
             "Cancel" | "Release" => { self.question = None; return Some(Reply::Yes) }
-            // Something that we pair or have paired wants to use what it is for
-            "AuthorizeService" => return Some(if known.is_some_and(|d| d.bonded || self.work.contains_key(&path)) { Reply::Yes } else { Reply::Rejected }),
+            // What is not trusted wants to use what it is for, which is fine while we connect it
+            "AuthorizeService" => return Some(if matches!(doing, Some(Doing::Pairing { .. } | Doing::Connecting)) { Reply::Yes } else { Reply::Rejected }),
             "RequestConfirmation" => Kind::Confirm(digits()),
             "RequestAuthorization" => Kind::Allow,
             "RequestPinCode" => Kind::Pin,
@@ -492,8 +494,8 @@ impl Menu {
             "DisplayPinCode" => Kind::Show { code: clean(&words(1)), typed: 0 },
             _ => return Some(Reply::Rejected),
         };
+        if !matches!(doing, Some(Doing::Pairing { .. })) { return Some(Reply::Rejected) }
         let shows = matches!(kind, Kind::Show { .. });
-        if known.is_none() { return Some(Reply::Rejected) }
         if let Some(work) = self.work.get_mut(&path) {
             work.asked = true;
             if self.closed && !shows { work.why = Some("it needs a code, and the menu is closed".into()) }
@@ -746,8 +748,8 @@ pub fn bluetooth(window: &Backend) {
                 Happened::Signal(signal) => if menu.signal(signal) { load(&mut menu) },
                 Happened::Call(call) => {
                     let reply = menu.asked(&call.method, &call.args);
-                    // The one before is over, whatever this one is
-                    if let Some(last) = waiting.take() { respond(&last, Reply::Canceled) }
+                    // The one before is over then, but not because of a device that nobody pairs
+                    if reply != Some(Reply::Rejected) && let Some(last) = waiting.take() { respond(&last, Reply::Canceled) }
                     match reply { Some(reply) => respond(&call.reply, reply), None => waiting = Some(call.reply) }
                 }
                 Happened::Job(done) => {
@@ -926,15 +928,56 @@ mod tests {
         assert_eq!(page(&menu).body.as_ref().map(|b| (b.text.clone().unwrap(), b.detail.clone().unwrap())), Some(("005291".into(), "●●○○○○".into())));
         ask(&mut menu, "Cancel", ().to_variant());
         assert_eq!(page(&menu).id, "device:AA:01");
-        // What nobody has asked for
-        assert_eq!(ask(&mut menu, "RequestConfirmation", (ObjectPath::try_from(path(8)).unwrap(), 1u32).to_variant()), Some(Reply::Rejected));
-        assert_eq!(ask(&mut menu, "AuthorizeService", (ObjectPath::try_from(path(8)).unwrap(), "uuid").to_variant()), Some(Reply::Rejected));
         // Nobody is there to answer
         ask(&mut menu, "RequestPinCode", one.clone());
         menu.close();
         assert_eq!(orders(&mut menu), [Order::Answer(Reply::Canceled)]);
         menu.done(Done::Device(path(1), Err(fault("AuthenticationCanceled", ""))));
         assert_eq!(orders(&mut menu), []);
+    }
+
+    /// BlueZ also asks us about devices that come by themselves, if there is no other agent
+    #[test]
+    fn what_nobody_has_started() {
+        let mut menu = with(&[(1, "Mouse", "pb"), (2, "Headphones", ""), (3, "Old Phone", "cpb")]);
+        let (came, about) = device(9, "Your Mouse (again)", "c");
+        menu.signal(Signal::Added { path: came, interfaces: about });
+        told(&mut menu);
+        let of = |n| ObjectPath::try_from(path(n)).unwrap();
+        let all = |n| [
+            ("RequestConfirmation", (of(n), 4711u32).to_variant()), ("RequestAuthorization", (of(n),).to_variant()), ("RequestPinCode", (of(n),).to_variant()), ("RequestPasskey", (of(n),).to_variant()),
+            ("DisplayPasskey", (of(n), 4711u32, 0u16).to_variant()), ("DisplayPinCode", (of(n), "0000").to_variant()), ("AuthorizeService", (of(n), "uuid").to_variant()),
+        ];
+        let refused = |menu: &mut Menu, n| for (method, args) in all(n) {
+            assert_eq!(menu.asked(method, &args), Some(Reply::Rejected), "{method} of {n}");
+            assert!(told(menu).is_empty(), "nothing in the window changes: {method} of {n}");
+        };
+        // Known, bonded, connected, new or not there at all
+        for n in [1, 2, 3, 9, 8] { refused(&mut menu, n) }
+        // Nor while another device is paired, whose question stays
+        pick(&mut menu, "device:AA:02", "select");
+        pick(&mut menu, "paired", "select");
+        assert_eq!(ask(&mut menu, "RequestConfirmation", (of(2), 42317u32).to_variant()), None);
+        for n in [1, 3, 9] { refused(&mut menu, n) }
+        assert_eq!(page(&menu).id, "code:device:AA:02");
+        assert_eq!(pick(&mut menu, "yes", "select"), [Order::Answer(Reply::Yes)]);
+        // It may be used while it is paired and connected, and then only if it is trusted, which BlueZ knows itself
+        let service = |menu: &mut Menu, n| menu.asked("AuthorizeService", &(of(n), "uuid").to_variant());
+        assert_eq!(service(&mut menu, 2), Some(Reply::Yes));
+        menu.done(Done::Device(path(2), Ok(())));
+        assert_eq!(service(&mut menu, 2), Some(Reply::Rejected));
+        told(&mut menu);
+        menu.back("device:AA:02");
+        told(&mut menu);
+        pick(&mut menu, "device:AA:01", "select");
+        assert_eq!(pick(&mut menu, "connected", "select"), [Order::Connect(path(1))]);
+        assert_eq!(service(&mut menu, 1), Some(Reply::Yes));
+        assert_eq!(menu.asked("RequestAuthorization", &(of(1),).to_variant()), Some(Reply::Rejected), "connecting is not pairing");
+        change(&mut menu, 1, "Connected", true);
+        menu.done(Done::Device(path(1), Ok(())));
+        told(&mut menu);
+        assert_eq!(pick(&mut menu, "connected", "select"), [Order::Disconnect(path(1))]);
+        assert_eq!(service(&mut menu, 1), Some(Reply::Rejected), "nor while it is disconnected");
     }
 
     #[test]
