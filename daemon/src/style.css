@@ -22,7 +22,8 @@ window { background: none; color: var(--on-surface); }
 .panel { padding: 12px; background: var(--surface); transition: background-color 200ms; }
 .note { padding: 18px 28px; font-size: 18px; font-weight: 500; border-radius: 32px; color: var(--on-surface-variant); }
 .note.error { margin-bottom: 4px; background: var(--error-container); color: var(--on-error-container); }
-.note.good { margin-bottom: 4px; background: var(--tertiary-container); color: var(--on-tertiary-container); }
+/* No color of the wallpaper: each of them can be nearly that of an error */
+.note.good { margin-bottom: 4px; background: var(--surface-container-highest); color: var(--on-surface); }
 stage { border-radius: 32px; }
 stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 .heading { padding-top: 6px; font-size: 14px; letter-spacing: 0.5px; color: var(--on-surface-variant); }
@@ -63,9 +64,10 @@ stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 .selected blob { color: var(--on-accent); }
 .sign { font-size: 26px; color: var(--on-secondary-container); transition: color 150ms; }
 .selected .sign { color: var(--accent); }
-.selected.asks { background: var(--error); color: var(--on-error); }
-.selected.asks blob { color: var(--on-error); }
-.selected.asks .sign { color: var(--error); }
+/* The accent of a menu can be nearly the color of errors, but never as light or dark as its container */
+.selected.asks { background: var(--error-container); color: var(--on-error-container); box-shadow: inset 0 0 0 3px var(--error); }
+.selected.asks blob { color: var(--error); }
+.selected.asks .sign { color: var(--on-error); }
 /* Between and behind the others */
 .quiet .title { color: var(--on-surface-variant); }
 .quiet:not(.selected) blob { color: transparent; }
@@ -148,4 +150,4 @@ stage.under { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 .body .text.mono { font-family: monospace, "Symbols Nerd Font"; font-size: 15px; }
 
 /* After typing, see picker.rs */
-.still, .still * { transition: none; }
+.still, .still *, .still blob { transition: none; }

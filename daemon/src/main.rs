@@ -11,7 +11,7 @@ mod spring;
 mod stage;
 
 use gtk4::{Settings, gdk, gio, glib, prelude::*};
-use spring::{animated, motion};
+use spring::motion;
 use std::{env, fs, path::PathBuf, thread};
 
 /// The colors of the current mode as variables, in front of the static style sheet
@@ -22,9 +22,8 @@ fn style(theme: &str) -> Option<String> {
     let vars: String = roles.iter().filter_map(|(role, color)| Some(format!("--{role}:{};", color.as_str()?))).collect();
     // Behind pictures with transparent parts, whatever the mode is
     let paper = format!("--paper:{};--night:{};", json["light"]["surface"].as_str().unwrap_or("#fff"), json["dark"]["surface-container-high"].as_str().unwrap_or("#222"));
-    let still = if animated() { "" } else { "* { transition: none; }" };
     let font = env::var("WAYLAND_SHELL_FONT").unwrap_or_else(|_| "sans-serif".into());
-    Some(format!(":root {{ {vars} {paper} --corners: {}; }}\n* {{ font-family: {font}, \"Symbols Nerd Font\"; }}\n{}\n{still}", motion().corners, include_str!("style.css")))
+    Some(format!(":root {{ {vars} {paper} --corners: {}; }}\n* {{ font-family: {font}, \"Symbols Nerd Font\"; }}\n{}", motion().corners, include_str!("style.css")))
 }
 
 /// `theme.json` has the color roles of Material 3 for `dark` and `light`. A new file is used at once

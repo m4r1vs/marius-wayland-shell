@@ -68,7 +68,7 @@ pub fn menu_is(name: Option<&str>) {
 }
 
 /// From the compositor, so it is right with any lock screen. `None` if it does not say
-fn locked() -> Option<bool> {
+pub fn locked() -> Option<bool> {
     let mut stream = UnixStream::connect(format!("{}/hypr/{}/.socket.sock", env::var("XDG_RUNTIME_DIR").ok()?, env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?)).ok()?;
     stream.set_read_timeout(Some(std::time::Duration::from_millis(200))).ok()?;
     io::Write::write_all(&mut stream, b"j/locked").ok()?;

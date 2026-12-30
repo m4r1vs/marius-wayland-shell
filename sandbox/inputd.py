@@ -191,7 +191,8 @@ def serve(size):
             c.close()
 
 
-if sys.argv[1] == "serve":
-    serve(sys.argv[2])
-else:
-    client(sys.argv[1:])
+if __name__ == "__main__":
+    if sys.argv[1] == "serve":
+        serve(sys.argv[2])
+    else:
+        client(sys.argv[1:])

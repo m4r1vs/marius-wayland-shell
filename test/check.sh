@@ -27,6 +27,8 @@ key() { "$S" key "$box" "$@" >/dev/null; sleep 0.25; }; combo() { "$S" combo "$b
 shot() { "$S" shot "$box" "$SHOTS/$1.png" >/dev/null 2>&1; }
 bg() { in_box "rm -f /tmp/sbx/code"; in_box "($1) >/tmp/sbx/out 2>/tmp/sbx/err; echo \$? >/tmp/sbx/code.new; mv /tmp/sbx/code.new /tmp/sbx/code" & sleep 0.6; }
 out() { in_box "for i in {1..60}; do [ -e /tmp/sbx/code ] && break; sleep 0.05; done; cat /tmp/sbx/out"; }; code() { in_box 'cat /tmp/sbx/code'; }
+# 0 if two pictures are the same
+same() { "$S" diff "$SHOTS/$1.png" "$SHOTS/$2.png" 0.1 >/dev/null; echo $?; }
 state() { in_box '$1 get' | jq -r ".states.$1"; }
 # A terminal that writes down the line it gets
 typed() { in_box "rm -f /tmp/sbx/typed"; in_box "foot sh -c 'stty -echo; read -r line; printf %s \"\$line\" >/tmp/sbx/typed; sleep 1' >/dev/null 2>&1 & sleep 0.6; \$1 menu $1"; sleep 0.6; }
@@ -61,6 +63,8 @@ shell() {
   ok "an unknown request gets an answer" "$(in_box 'echo "{\"later\":{}}" | timeout 2 nc -U $XDG_RUNTIME_DIR/wayland-shell.sock' | jq -r .error.text | cut -c1-28)" "the shell does not know this"
   ok "no menu if the lock state is unknown" "$(in_box 'export WAYLAND_SHELL_SOCKET=/tmp/second.sock; HYPRLAND_INSTANCE_SIGNATURE=none "$1" daemon >/dev/null 2>&1 & p=$!; sleep 0.9; WAYLAND_SHELL_SOCKET=/tmp/second.sock "$1" menu search 2>&1; kill $p')" "wayland-shell: Hyprland does not say whether the session is locked"
   ok "clipboard without a history says so" "$(in_box 'export WAYLAND_SHELL_SOCKET=/tmp/third.sock; CLIPHIST_DB_PATH=/tmp/none.db "$1" daemon >/dev/null 2>&1 & p=$!; sleep 0.9; export WAYLAND_SHELL_SOCKET=/tmp/third.sock; "$1" menu clipboard; sleep 0.5; "$1" get; kill $p' | jq -r .states.menu)" clipboard
+  in_box '$1 menu search'; sleep 0.4; ok "an open menu closes when the session is locked" "$(in_box '"$PY" -I '"$W"'/test/lock.py 1 & sleep 0.5; $1 get' | jq -r '.states | "\(.locked) \(.menu)"')" "true "; sleep 0.8
+  in_box '$1 menu search'; sleep 0.4; ok "and opens again after that" "$(state menu)" search; combo esc
   in_box '(timeout 0.8 $1 watch >/tmp/sbx/watch) & sleep 0.2; $1 dnd a on; sleep 0.1; $1 dnd a off; wait'; ok "watch reports each change" "$(in_box 'jq -c .states.dnd /tmp/sbx/watch' | paste -sd,)" "false,true,false"
 }
 grid() {
@@ -97,7 +101,6 @@ plugins() {
   "$S" ptr "$box" move 5 5 >/dev/null
   begins() { magick "$SHOTS/$1.png" -shave 60x60 +repage -fuzz 1% -trim -format '%X%Y' info:; }
   height() { magick "$SHOTS/$1.png" -shave 60x60 +repage -fuzz 1% -trim -format '%h' info:; }
-  same() { "$S" diff "$SHOTS/$1.png" "$SHOTS/$2.png" 0.1 >/dev/null; echo $?; }
 
   page search; key 300; combo enter; ok "search title: a hint is not found" "$(picked)" ""; key -k BackSpace -k BackSpace -k BackSpace; key red; combo enter; ok "search title: keywords are" "$(picked)" "warm open red"
   page query; key 7; ok "query: the text is there, and only what is typed is told" "$(told query)" "q1 42 7"; combo enter; key 1; ok "query: an empty one clears the field" "$(told query)" "q1 42 7,q1 1"
@@ -110,6 +113,7 @@ plugins() {
   key abc; shot body-typed; ok "input none: takes no text" "$(same body-only body-typed)" 0; key -k BackSpace; ok "input none: one backspace goes back" "$(told back)" "main "
   page values; key n; combo enter; ok "input query: the first of the new rows is selected" "$(picked)" "night open n"
   page values; combo down; key n; combo enter; ok "input query: also if another one was before" "$(picked)" "night open n"
+  page silent; combo down; key x; combo enter; ok "input query: without an answer the first one, as no row is for the text" "$(picked)" "a open x"
   page values; key n; combo down; key -k BackSpace; combo down; combo down; combo enter; ok "input query: and it can be moved again" "$(picked)" "off open"
   page values; key xyz; shot values-none; combo enter; ok "input query: nothing without rows" "$(picked)" ""; page values; key 3400K; shot values; combo enter; ok "input query: a value instead of a row" "$(picked)" "value open 3400K"
   page always; key doc; shot other-always; combo enter; ok "other always: Enter takes the row" "$(picked)" "docs open doc"
@@ -128,6 +132,7 @@ plugins() {
   page pictures 0.2; shot pictures-first; sleep 0.8; shot pictures; combo down; combo down; combo down 0.5; shot pictures-scrolled; combo enter; ok "pictures: three rows down" "$(picked)" "wall-8.jpg open"
   page states; key qqq; sleep 0.8; shot no-match; page alone; sleep 0.4; shot alone; ok "nothing matches: only the field is left" "$(height no-match)" "$(height alone)"; ok "(which is higher with rows)" "$(($(height hint) > $(height alone)))" 1
   page states; shot states; page tiles; shot tiles; page icons; shot icons
+  page keys; key caf; shot keys-none; page notes; key works; shot notes-one; ok "keys: no line for them if no row that is left has one" "$(height keys-none)" "$(height notes-one)"
   page danger; combo right; combo enter; shot danger; ok "danger: Enter asks first" "$(picked)" ""; combo left; combo right; combo enter; ok "danger: moving away takes it back" "$(picked)" ""; combo enter; ok "danger: the second time it runs" "$(picked)" "off open"
   page danger; combo right; combo right; combo enter; shot confirm-plain; combo enter; ok "confirm: without danger" "$(picked)" "wake open"
   page danger; combo right; "$S" combo "$box" enter 1200 >/dev/null; sleep 0.2; ok "a key that is held does not answer its own question" "$(picked)" ""; combo enter; ok "(which was asked)" "$(picked)" "off open"

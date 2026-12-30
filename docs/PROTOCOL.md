@@ -38,7 +38,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 ```
 
 - `closed` comes two frames after the window gave up the keyboard, so a paste arrives in the window below. Reasons: `picked`, `cancelled`, `replaced`, `locked`, `unsupported`, `error`.
-- No menu opens while the session is locked, or if the compositor does not say. `states` has no `locked` then, and callers have to treat that and a failed `get` as locked.
+- No menu opens while the session is locked, or if the compositor does not say. One that is open closes when it gets locked. `states` has no `locked` then, and callers have to treat that and a failed `get` as locked.
 - A request that the daemon does not know gets an `error`.
 - `features` says what this shell can do beyond draft 1, so that a back end can choose another way with an older one: a word for each addition below.
 - `closed` is about the window, not about the program behind it, which may still work on something.
@@ -143,7 +143,7 @@ A page that is left loses its rows. After `back`, send its view and rows again.
 {"set":[{"id":"aa","title":"Headphones","hint":"Connected","state":["active"],"section":"Paired"},{"id":"bb","title":"Keyboard","section":"Paired"}]}
 ```
 
-**The best match comes first.** New text selects the first row again. On a page with `input` `query` it also stays on the first one with each `set`, until the user moves the selection or uses a row, so rows in their order are enough and `select` is not needed.
+**The best match comes first.** New text selects the first row again. On a page with `input` `query` the selection waits for the rows of that text, but no longer than a quarter of a second and not if a key needs it. On a page with `input` `query` it also stays on the first one with each `set`, until the user moves the selection or uses a row, so rows in their order are enough and `select` is not needed.
 
 **Sections.** Where the `section` of a row is another one than that of the row before, its name is a heading. The shell does not sort by it, and while searching with `sort` `match` there are no headings.
 

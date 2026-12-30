@@ -29,6 +29,9 @@ const PAGES: &[(&str, &str)] = &[
     ("values", r#"
 {"view": {"id": "main", "input": "query", "placeholder": "Preset, Kelvin or %…", "icon": {"name": "evening"}, "empty": "A preset, 3400 K or 85 %"}}
 {"rows": [{"id": "evening", "title": "Evening", "icon": {"name": "dusk"}}, {"id": "night", "title": "Night", "icon": {"name": "night"}}, {"id": "off", "title": "Off", "icon": {"name": "light-off"}}]}"#),
+    ("silent", r#"
+{"view": {"id": "main", "input": "query", "placeholder": "Only Told…"}}
+{"rows": [{"id": "a", "title": "First", "icon": {"name": "note"}}, {"id": "b", "title": "Second", "icon": {"name": "note"}, "state": ["active"]}, {"id": "c", "title": "Third", "icon": {"name": "note"}}]}"#),
     ("always", r#"
 {"view": {"id": "main", "search": "title", "placeholder": "Select Folder…", "icon": {"name": "folder"}, "other": {"id": "path", "label": "Use this path", "when": "always", "icon": {"name": "folder-open"}}}}
 {"rows": [{"id": "docs", "title": "~/Documents", "icon": {"name": "folder"}}, {"id": "pics", "title": "~/Pictures", "icon": {"name": "folder"}}]}"#),

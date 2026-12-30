@@ -1,7 +1,7 @@
 //! The window of all menus. It exists once and shows what the current session sends.
 use crate::{blob::{Blob, Shape}, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, Cell as RowCell, Images, Kind, Look, HEIGHT, glyph}, server::{self, Given}, spring::*, stage::{Rect, Stage}};
 use async_channel::Sender;
-use gtk4::{gdk, glib, graphene, prelude::*};
+use gtk4::{gdk, gio, glib, graphene, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer as Shell, LayerShell};
 use protocol::*;
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, rc::Rc, time::Duration};
@@ -38,6 +38,9 @@ const NOTE_MOST: (usize, usize) = (12, 1200);
 const OTHER: &str = "\u{0}other";
 /// Corners of a row that are also corners of its block
 const CORNERS: [(&str, u8); 4] = [("tl", 1), ("tr", 2), ("bl", 4), ("br", 8)];
+/// How long the selection stays where it was after typing, for the rows of a back end that searches itself. Some only
+/// want to know the text, and others can be slow
+const LATE: Duration = Duration::from_millis(250);
 /// How long a window or a new page waits for its first rows
 const PATIENCE: Duration = Duration::from_millis(40);
 
@@ -66,7 +69,7 @@ struct Model {
     pictures: bool,
     /// The typed text is a row
     offered: bool,
-    /// Some row has an action with a key
+    /// Some row that is shown has an action with a key
     keyed: bool,
     cells: HashMap<String, RowCell>,
     spare: Vec<RowCell>,
@@ -77,6 +80,9 @@ struct Model {
     stepped: bool,
     /// To select as soon as it is there
     want: Option<String>,
+    /// The rows are those for an older text, until the back end has searched or this one is over. The selection moves
+    /// together with the rows, or it would be on the first of the old ones for some frames
+    stale: Option<glib::SourceId>,
     /// Where the selected row was that is gone
     near: Option<usize>,
     /// The rows are other ones than before, as after typing. Nothing fades or slides until the selection is moved:
@@ -235,12 +241,13 @@ impl Picker {
         let still = |kind| Spring::new(0.0, kind);
         let model = Model {
             session: Session { done: true, ..Default::default() }, view: View::default(), items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
-            selected: None, moved: false, stepped: false, want: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, error: None, note: None,
+            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: canvas.size(), room: f64::MAX, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, error: None, note: None,
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, pointer: None, asked: 0, frames: vec![],
         };
         let picker = Rc::new(Self { window, canvas, content, search, icon, cookie, sign, portrait, text, hint, status, note, panel, body, stage, heads: RefCell::default(), footer, chips, ruler, images: Images::default(), held: Cell::default(), model: RefCell::new(model) });
         picker.connect();
+        if !animated() { picker.window.add_css_class("still") }
         // Styles, fonts and the first widgets are loaded now and not when it opens
         gtk4::prelude::WidgetExt::realize(&picker.window);
         let warm: Vec<RowCell> = (0..10).map(|_| RowCell::new(Kind::Row)).collect();
@@ -281,6 +288,15 @@ impl Picker {
         this.window.add_controller(keys);
         // Less room on another monitor
         this.canvas.connect_resized(glib::clone!(#[weak] this, move || { glib::idle_add_local_once(glib::clone!(#[weak] this, move || if this.model.borrow().open { this.refresh() })); }));
+        // An open menu keeps the keyboard, so it only loses it to something like a lock screen. What it shows and what its back
+        // end does, such as pairing or a scan, is not for whoever stands in front of that
+        this.window.connect_is_active_notify(glib::clone!(#[weak] this, move |window| {
+            if window.is_active() || !this.model.borrow().open { return }
+            let id = this.model.borrow().session.id;
+            glib::spawn_future_local(async move {
+                if gio::spawn_blocking(server::locked).await.ok().flatten() == Some(true) && this.model.borrow().session.id == id { this.close(Reason::Locked) }
+            });
+        }));
         this.window.connect_realize(glib::clone!(#[weak] this, move |window| {
             let clock = window.surface().expect("surface").frame_clock();
             clock.connect_after_paint(glib::clone!(#[weak] this, move |clock| {
@@ -394,6 +410,7 @@ impl Picker {
             self.forget_note();
             let saved = {
                 let mut m = self.model.borrow_mut();
+                m.catch_up();
                 // Half of a password is not kept, or it would be there again on the next page with this name
                 let typed = if m.view.input == Input::Secret { String::new() } else { self.text.text().into() };
                 let old = Saved { query: typed, id: m.selected.take() };
@@ -500,10 +517,17 @@ impl Picker {
                 })));
             }
             // Other text, so the best match again, on a page that the back end searches as well
-            if matches!(m.view.input, Input::Filter | Input::Query) { m.moved = false; m.want = None; m.selected = None; m.motion.scroll.target = 0.0 }
+            if m.view.input == Input::Filter { m.selected = None; m.motion.scroll.target = 0.0 }
+            if matches!(m.view.input, Input::Filter | Input::Query) { m.moved = false; m.want = None }
+            if m.view.input == Input::Query {
+                m.catch_up();
+                if m.position().is_some_and(|p| p > 0) { m.stale = Some(glib::timeout_add_local_once(LATE, glib::clone!(#[weak] this, move || { this.model.borrow_mut().stale = None; this.refresh() }))) }
+            }
         }
         self.refresh();
     }
+    /// What a key does is about the text that is there now, so it does not wait for the rows
+    fn catch_up(self: &Rc<Self>) { let waited = self.model.borrow_mut().catch_up(); if waited { self.refresh() } }
     fn send_query(&self) {
         let view = self.model.borrow().view.id.clone();
         self.tell(FromShell::Query(Text { view, text: self.text.text().into() }));
@@ -515,7 +539,9 @@ impl Picker {
         let mods = state & (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::SUPER_MASK);
         let ctrl = mods == gdk::ModifierType::CONTROL_MASK;
         let vi = ctrl || mods == gdk::ModifierType::ALT_MASK;
-        let (columns, stepped, own) = { let m = self.model.borrow(); (m.columns() as i64, m.stepped, m.actions().iter().position(|a| a.key.as_deref().is_some_and(|k| is_key(k, key, mods)))) };
+        let own = || self.model.borrow().actions().iter().position(|a| a.key.as_deref().is_some_and(|k| is_key(k, key, mods)));
+        if own().is_some() { self.catch_up() }
+        let (columns, stepped, own) = { let m = self.model.borrow(); (m.columns() as i64, m.stepped, own()) };
         if self.forget_note() { self.refresh() }
         // One that is held would answer its own question, or act on the page that comes next
         if again && (own.is_some() || matches!(key, Key::Return | Key::KP_Enter)) { return true }
@@ -574,6 +600,7 @@ impl Picker {
     fn act(self: &Rc<Self>, number: usize) { self.run(number, false) }
     /// `other`: what was typed instead of the selected row
     fn run(self: &Rc<Self>, number: usize, other: bool) {
+        self.catch_up();
         let query = self.text.text().to_string();
         let pick = {
             let mut m = self.model.borrow_mut();
@@ -600,6 +627,7 @@ impl Picker {
     }
 
     fn step(self: &Rc<Self>, by: i64) {
+        self.catch_up();
         { let mut m = self.model.borrow_mut(); m.stepped = !m.shown.is_empty(); }
         let to = {
             let m = self.model.borrow();
@@ -630,6 +658,7 @@ impl Picker {
     /// Moves by as much as is visible, in the same column. Rows can have different heights
     fn leaf(self: &Rc<Self>, down: bool) {
         if self.body.leaf(down) { return }
+        self.catch_up();
         { let mut m = self.model.borrow_mut(); m.stepped = !m.shown.is_empty(); }
         let to = {
             let m = self.model.borrow();
@@ -645,6 +674,7 @@ impl Picker {
         {
             let mut m = self.model.borrow_mut();
             let Some(&i) = m.shown.get(to) else { return };
+            m.catch_up();
             let id = m.items[i].row.id.clone();
             let before = m.position();
             // The pointer or a click on the same row leaves its question there, so a second click is the answer
@@ -674,7 +704,10 @@ impl Picker {
         let was_open = { let mut m = self.model.borrow_mut(); m.motion.fade.target = 0.0; std::mem::replace(&mut m.open, false) };
         server::menu_is(None);
         self.model.borrow_mut().session.done = true;
-        if !was_open { return self.finish(reason) }
+        // Behind a lock screen there are no frames to wait for
+        if reason == Reason::Locked { self.model.borrow_mut().motion.fade.jump(0.0) }
+        if !was_open || reason == Reason::Locked { self.finish(reason) }
+        if !was_open { return }
         self.window.set_keyboard_mode(KeyboardMode::None);
         self.moving();
         self.window.queue_draw();
@@ -797,13 +830,8 @@ impl Picker {
                 let i = m.index[OTHER];
                 if m.view.other.as_ref().is_some_and(|o| o.when == When::Number) { m.shown.insert(0, i) } else { m.shown.push(i) }
             }
-            let there = |id: &String| m.index.get(id).is_some_and(|i| m.shown.contains(i));
-            if m.want.as_ref().is_some_and(there) { m.selected = m.want.take(); m.moved = true }
-            let known = m.selected.as_ref().is_some_and(there);
-            let near = m.near.take().filter(|_| !known).and_then(|p| m.beside(p));
-            if !known || !m.moved { m.selected = m.shown.get(near.unwrap_or(0)).map(|&i| m.items[i].row.id.clone()) }
-            // The typed text is only selected as nothing else is there, so it makes way for a row that comes
-            if !known && m.selected.as_deref() == Some(OTHER) { m.moved = false }
+            m.keyed = m.has_keys();
+            m.choose();
             if !m.still_asks() { m.confirm = None }
         }
         self.head();
@@ -1023,6 +1051,7 @@ impl Model {
 
     /// Exactly these, in this order. What did not change is not drawn again
     fn set(&mut self, rows: Vec<Row>) {
+        self.catch_up();
         // On a page that the back end searches the first row is the best one, until the user has chosen another
         // Nor does the typed text stay selected, if it only was as nothing else was there
         let at = self.position().filter(|_| self.moved || self.view.input != Input::Query && self.selected.as_deref() != Some(OTHER));
@@ -1043,12 +1072,34 @@ impl Model {
         if let Some(at) = at { self.moved = true; self.near = Some(at) }
     }
 
-    /// What depends on all rows
+    /// The selection no longer waits for the rows of a new text. Returns whether it did
+    fn catch_up(&mut self) -> bool { self.stale.take().map(|timer| timer.remove()).is_some() }
+
+    /// What is selected among the rows that are shown
+    fn choose(&mut self) {
+        let there = |id: &String| self.index.get(id).is_some_and(|i| self.shown.contains(i));
+        if self.want.as_ref().is_some_and(there) { self.selected = self.want.take(); self.moved = true }
+        let known = self.selected.as_ref().is_some_and(there);
+        let near = self.near.take().filter(|_| !known).and_then(|p| self.beside(p));
+        let first = self.shown.first().map(|&i| &self.items[i].row.id);
+        // The typed text is a row of the new text, and does not come from the back end
+        let waits = self.stale.is_some() && first.is_none_or(|id| id != OTHER);
+        if !known || !self.moved && !waits { self.selected = self.shown.get(near.unwrap_or(0)).map(|&i| self.items[i].row.id.clone()) }
+        // It is only selected as nothing else is there, so it makes way for a row that comes
+        if !known && self.selected.as_deref() == Some(OTHER) { self.moved = false }
+    }
+
+    /// Whether the tiles are pictures depends on all rows
     fn look(&mut self) {
         let pictures = self.view.layout == Layout::Tiles && (self.view.width == Width::Wide || self.items.iter().any(|i| i.row.image.is_some()));
         if std::mem::replace(&mut self.pictures, pictures) != pictures { for i in &mut self.items { i.height = 0.0 } }
+    }
+    /// Whether the keys need their line below the rows. It is there for a row without them too, or the window would change
+    /// its height whenever the selection moves
+    fn has_keys(&self) -> bool {
         let keyed = |actions: &[Action]| actions.iter().any(|a| a.key.is_some());
-        self.keyed = keyed(&self.view.actions) || self.items.iter().any(|i| keyed(&i.row.actions));
+        let view = keyed(&self.view.actions);
+        self.shown.iter().map(|&i| &self.items[i].row).filter(|row| row.id != OTHER).any(|row| if row.actions.is_empty() { view } else { keyed(&row.actions) })
     }
 
     /// The typed text as a row, if the view wants that
@@ -1200,6 +1251,64 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page that the back end searches, with these rows. It is drawn by nobody
+    fn page(ids: &[&str]) -> Model {
+        let still = || Spring::new(0.0, EFFECTS);
+        let mut m = Model {
+            session: Session::default(), view: View { input: Input::Query, ..Default::default() }, items: vec![], index: HashMap::new(), shown: vec![], places: vec![], corners: vec![], heads: vec![], sections: false, pictures: false, offered: false, keyed: false, cells: HashMap::new(), spare: vec![],
+            selected: None, moved: false, stepped: false, want: None, stale: None, near: None, still: true, wheel: false, quiet: false, width: 0.0, monitor: (0, 0), room: 0.0, marked: HashSet::new(), pages: HashMap::new(), fresh: true, confirm: None, error: None, note: None,
+            motion: Motion { fade: still(), height: still(), scroll: still(), last: 0, ticking: false },
+            open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, pointer: None, asked: 0, frames: vec![],
+        };
+        set(&mut m, ids);
+        m
+    }
+    fn all(m: &mut Model) { m.shown = (0..m.items.len()).collect(); m.choose() }
+    fn set(m: &mut Model, ids: &[&str]) { m.set(ids.iter().map(|id| Row::new(*id, *id)).collect()); all(m) }
+    /// As `typed` does after the selection was moved
+    fn typed(m: &mut Model) { (m.moved, m.want) = (false, None); m.stale = Some(glib::timeout_add_local_once(LATE, || {})); all(m) }
+
+    #[test]
+    fn the_selection_moves_with_the_rows() {
+        let mut m = page(&["a", "b", "c"]);
+        assert_eq!(m.selected.as_deref(), Some("a"));
+        for wait in [false, true] {
+            (m.selected, m.moved) = (Some("b".into()), true);
+            typed(&mut m);
+            assert_eq!(m.selected.as_deref(), Some("b"), "not on the first of the old rows, until there are new ones");
+            // What else changes on the page is not what it waits for
+            all(&mut m);
+            assert_eq!(m.selected.as_deref(), Some("b"));
+            // Enter, or no answer
+            if wait { assert!(m.catch_up()); all(&mut m); assert_eq!(m.selected.as_deref(), Some("a")) }
+            else { set(&mut m, &["c", "b"]); assert_eq!(m.selected.as_deref(), Some("c"), "the best match, although the old one is still there"); set(&mut m, &["a", "b", "c"]) }
+            assert!(!m.catch_up());
+        }
+        // A number is a row of its own at once
+        (m.selected, m.moved) = (Some("b".into()), true);
+        typed(&mut m);
+        m.put(Row::new(OTHER, "45"));
+        m.shown = vec![3, 0, 1, 2];
+        m.choose();
+        assert_eq!(m.selected.as_deref(), Some(OTHER));
+        m.catch_up();
+    }
+
+    #[test]
+    fn keys_of_the_rows_that_are_shown() {
+        let key = |id: &str| Action { key: Some("alt+x".into()), ..Action::new(id, id) };
+        let mut m = page(&["with", "without"]);
+        m.items[0].row.actions = vec![Action::new("open", "Open"), key("off")];
+        assert!(m.has_keys(), "also while the other one is selected");
+        m.shown = vec![1];
+        assert!(!m.has_keys());
+        // Those of the view are for rows that have none of their own
+        m.view.actions = vec![Action::new("open", "Open"), key("forget")];
+        assert!(m.has_keys());
+        m.items[1].row.actions = vec![Action::new("open", "Open")];
+        assert!(!m.has_keys());
+    }
 
     #[test]
     fn numbers() {
