@@ -11,6 +11,7 @@ use markdown_reformed::{
     PathOp, colors as code_colors, glyph_outline, highlight::TokenRun, highlight_lines_cached,
     layout_math, parse_with, try_cached_lines,
 };
+use markdown_reformed_gtk4::TableFrame;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
@@ -297,90 +298,6 @@ impl RichLine {
         w.append(&label);
         *w.imp().label.borrow_mut() = Some(label);
         *w.imp().slots.borrow_mut() = slots;
-        w
-    }
-}
-
-// ---- Height-for-width table container (prevents GtkScrolledWindow's propagate_natural_height warning & height bloat)
-
-mod table_imp {
-    use super::*;
-
-    #[derive(Default)]
-    pub struct TableFrame {
-        pub(super) scroll: RefCell<Option<gtk4::ScrolledWindow>>,
-        pub(super) grid: RefCell<Option<gtk4::Grid>>,
-    }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for TableFrame {
-        const NAME: &'static str = "ShellTableFrame";
-        type Type = super::TableFrame;
-        type ParentType = gtk4::Widget;
-        fn class_init(class: &mut Self::Class) { class.set_css_name("box"); }
-    }
-
-    impl ObjectImpl for TableFrame {
-        fn dispose(&self) {
-            while let Some(child) = self.obj().first_child() {
-                child.unparent();
-            }
-        }
-    }
-
-    impl WidgetImpl for TableFrame {
-        fn request_mode(&self) -> gtk4::SizeRequestMode {
-            gtk4::SizeRequestMode::HeightForWidth
-        }
-
-        fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            let Some(scroll) = self.scroll.borrow().clone() else { return (0, 0, -1, -1) };
-            let _ = scroll.measure(orientation, for_size);
-            match orientation {
-                gtk4::Orientation::Horizontal => (0, 0, -1, -1),
-                _ => {
-                    if for_size < 0 {
-                        return (0, 0, -1, -1);
-                    }
-                    let Some(grid) = self.grid.borrow().clone() else { return (0, 0, -1, -1) };
-                    let (grid_min_w, _, _, _) = grid.measure(gtk4::Orientation::Horizontal, -1);
-                    let w = for_size.max(grid_min_w).max(1);
-                    let (min_h, nat_h, _, _) = grid.measure(gtk4::Orientation::Vertical, w);
-                    (min_h, nat_h, -1, -1)
-                }
-            }
-        }
-
-        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
-            if let Some(scroll) = self.scroll.borrow().as_ref() {
-                scroll.allocate(width, height, baseline, None);
-            }
-        }
-    }
-}
-
-glib::wrapper! {
-    pub struct TableFrame(ObjectSubclass<table_imp::TableFrame>)
-        @extends gtk4::Widget, @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
-}
-
-impl TableFrame {
-    fn new(grid: &gtk4::Grid) -> Self {
-        let scroll = gtk4::ScrolledWindow::builder()
-            .child(grid)
-            .hscrollbar_policy(gtk4::PolicyType::Automatic)
-            .vscrollbar_policy(gtk4::PolicyType::External)
-            .propagate_natural_height(false)
-            .kinetic_scrolling(false)
-            .focusable(false)
-            .build();
-        let w: Self = glib::Object::new();
-        w.set_css_classes(&["md-table-scroll"]);
-        w.set_overflow(gtk4::Overflow::Hidden);
-        w.set_hexpand(true);
-        scroll.set_parent(&w);
-        *w.imp().scroll.borrow_mut() = Some(scroll);
-        *w.imp().grid.borrow_mut() = Some(grid.clone());
         w
     }
 }

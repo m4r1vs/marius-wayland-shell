@@ -28,7 +28,10 @@ in
     };
     cargoLock = {
       lockFile = ../Cargo.lock;
-      outputHashes."markdown-reformed-0.1.0" = "sha256-3YG5olYbzTfv7Twpw6RlPqa4j9nJ/pp9bGLP5yN9btU=";
+      outputHashes = {
+        "markdown-reformed-0.1.0" = "sha256-iGamUqu3ktAGnG/hiiDSSmAAwIwSHnmeV036jSZKuk4=";
+        "markdown-reformed-gtk4-0.1.0" = "sha256-iGamUqu3ktAGnG/hiiDSSmAAwIwSHnmeV036jSZKuk4=";
+      };
     };
     nativeBuildInputs = [pkg-config wrapGAppsHook4];
     buildInputs = [gtk4 gtk4-layer-shell librsvg];
