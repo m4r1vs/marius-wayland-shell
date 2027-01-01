@@ -11,7 +11,7 @@ pub fn run() -> glib::ExitCode {
     unsafe { mallopt(-8, 2); }
     let app = gtk4::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
     app.connect_activate(|app| {
-        let theme = theme::install(&gdk::Display::default().expect("display"));
+        let theme = theme::follow(&gdk::Display::default().expect("display"), gtk4::STYLE_PROVIDER_PRIORITY_USER, include_str!("markdown.css"));
         let picker = picker::Picker::new(app);
         menus::read_emoji(&picker.pango());
         let (window, events) = async_channel::unbounded();

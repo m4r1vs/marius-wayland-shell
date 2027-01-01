@@ -6,13 +6,13 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::{io::BufReader, time::Duration};
 use wayland_shell_daemon::{canvas::Canvas, protocol::{self, Empty, FromShell, Request}, theme};
 
-/// It has names of the shell in it on purpose, and does not change what the other sheet draws
+/// It has names of the shell in it on purpose. Only this sheet draws the answer, and `.bar` wins over what the shell's has for `.search`
 const OWN: &str = "
 :root { --primary: #4527a0; --surface: red; }
 .answer { padding: 20px 24px; font-family: serif; font-size: 20px; font-weight: 400; }
 .answer .title { font-size: 28px; color: var(--primary); }
 .answer .badge { padding: 2px 10px; border-radius: 12px; background: var(--shell-tertiary-container); color: var(--shell-on-tertiary-container); }
-.search { background: red; }
+.bar { padding: 0 36px; }
 ";
 
 fn main() -> glib::ExitCode {
@@ -29,7 +29,7 @@ fn open(app: &gtk4::Application) {
     gtk4::style_context_add_provider_for_display(&display, &css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     let text = gtk4::Text::builder().placeholder_text("Ask something…").hexpand(true).build();
-    let bar = gtk4::Box::builder().css_classes(["search", theme::SCOPE]).height_request(88).build();
+    let bar = gtk4::Box::builder().css_classes(["search", "bar", theme::SCOPE]).height_request(88).build();
     bar.append(&text);
     let (answer, panel) = (gtk4::Box::builder().css_classes(["answer"]).orientation(gtk4::Orientation::Vertical).spacing(8).build(), theme::panel());
     // With `max_width_chars` a long text has more lines and does not make the window wider

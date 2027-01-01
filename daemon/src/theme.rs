@@ -1,7 +1,7 @@
 //! Colors, type and the style sheet of the shell.
 //!
 //! [`install`] loads the sheet for a display. It reaches only widgets with one of two classes, so that a program can have
-//! a sheet of its own next to it.
+//! a sheet of its own next to it. With the usual `STYLE_PROVIDER_PRIORITY_APPLICATION` that one wins where both say something:
 //!
 //! - [`SCOPE`]: the widget and all that is in it. It is for the field that one types in, with `search` as its other class.
 //!   Text in there has the font and the weight of the shell, and the classes of its type: `title`, `subtitle`, `hint`, `caption`, `detail`, `heading`, and `text` in a `body`.
@@ -49,8 +49,8 @@ pub fn set_accent(widget: &impl IsA<gtk4::Widget>, accent: Accent) {
     }
 }
 
-/// The colors of the current mode as variables, in front of the static style sheet
-fn style(theme: &str) -> Option<String> {
+/// The colors of the current mode as variables, in front of the static style sheet and `more` of it
+fn style(theme: &str, more: &str) -> Option<String> {
     let dark = Settings::default().is_some_and(|s| s.gtk_interface_color_scheme() == gtk4::InterfaceColorScheme::Dark);
     let json: serde_json::Value = serde_json::from_str(theme).ok()?;
     let roles = json[if dark { "dark" } else { "light" }].as_object()?;
@@ -69,7 +69,7 @@ fn style(theme: &str) -> Option<String> {
         }
     );
     let font = env::var("WAYLAND_SHELL_FONT").unwrap_or_else(|_| "sans-serif".into());
-    let rules = scoped(&format!("* {{ font-family: {font}, \"Symbols Nerd Font\"; }}\n{}", include_str!("style.css")));
+    let rules = scoped(&format!("* {{ font-family: {font}, \"Symbols Nerd Font\"; }}\n{}\n{more}", include_str!("style.css")));
     Some(format!(":root {{ {vars} {paper} --corners: {}; }}\n{rules}", motion().corners).replace("--", "--shell-"))
 }
 
@@ -112,15 +112,18 @@ fn scoped(css: &str) -> String {
 pub struct Theme { _file: gio::FileMonitor }
 
 /// Loads the style sheet with the colors of the theme, and again when its file or the dark mode of the system changes
-pub fn install(display: &gdk::Display) -> Theme {
+pub fn install(display: &gdk::Display) -> Theme { follow(display, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION - 1, "") }
+
+/// The same with another priority and with `more` rules. The shell has those for Markdown, and it has no sheet next to it
+pub(crate) fn follow(display: &gdk::Display, priority: u32, more: &'static str) -> Theme {
     let path = env::var_os("WAYLAND_SHELL_THEME").map_or_else(|| config("theme.json"), PathBuf::from);
     let css = gtk4::CssProvider::new();
     css.connect_parsing_error(|_, at, error| eprintln!("css {}: {error}", at.to_str()));
-    gtk4::style_context_add_provider_for_display(display, &css, gtk4::STYLE_PROVIDER_PRIORITY_USER);
-    css.load_from_string(&style(include_str!("theme.json")).expect("the theme that is built in"));
+    gtk4::style_context_add_provider_for_display(display, &css, priority);
+    css.load_from_string(&style(include_str!("theme.json"), more).expect("the theme that is built in"));
     let file = gio::File::for_path(&path);
     // One that is only half written does not parse and is ignored, a later event follows
-    let load = move || if let Some(text) = fs::read_to_string(&path).ok().as_deref().and_then(style) { css.load_from_string(&text) };
+    let load = move || if let Some(text) = fs::read_to_string(&path).ok().as_deref().and_then(|text| style(text, more)) { css.load_from_string(&text) };
     load();
     let monitor = file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE).expect("file monitor");
     let again = load.clone();
@@ -149,7 +152,7 @@ mod tests {
     /// One that is not in the sheet any more would be seen by nobody
     #[test]
     fn the_whole_sheet_is_there() {
-        let (css, blocks) = (include_str!("style.css"), |css: &str| css.matches(['{', '}']).count());
+        let (css, blocks) = (concat!(include_str!("style.css"), include_str!("markdown.css")), |css: &str| css.matches(['{', '}']).count());
         assert_eq!(blocks(&scoped(css)), blocks(css));
         assert!(scoped(css).lines().all(|line| line.contains(SCOPE) || line.starts_with("@keyframes") || !line.contains('{') || line.starts_with(' ')), "a rule for everybody");
     }
