@@ -76,7 +76,8 @@ shell() {
 }
 grid() {
   local used=$W/sandbox/run/$box/state/wayland-shell/emoji.json
-  emoji() { in_box '$1 menu emoji'; sleep 0.5; }; copied() { in_box 'wl-paste -n'; }
+  # On a busy machine it is copied later, and what is there from before would be the wrong answer
+  emoji() { in_box 'wl-copy --clear; $1 menu emoji'; sleep 0.5; }; copied() { in_box 'for i in {1..60}; do wl-paste -n 2>/dev/null && break; sleep 0.05; done'; }
   rm -f "$used"
   emoji; shot emoji; combo enter; ok "emoji: the first one" "$(copied)" 😀
   ok "emoji: history is only readable by the user" "$(stat -c %a "$used")" 600

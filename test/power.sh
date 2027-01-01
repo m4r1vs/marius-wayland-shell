@@ -20,8 +20,8 @@ part() {
     [ -z "${mock:-}" ] || "$S" kill "$box" "$mock"; mock=
     [ -z "${1:-}" ] || { mock=$("$S" spawn "$box" -e DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/sbx/bus -- "$PY" -m dbusmock --system -t "$W/test/fixtures/power/logind.py" -p "$1" 2>/dev/null); sleep 0.8; }
   }
-  # Keys in the first moment, one process for all of them: soon SECONDS KEY…
-  soon() { shut; in_box 'rm -f '"$calls"'; "$1" menu power; sleep '"$1"'; for k in '"${*:2}"'; do "$PY" -I '"$W"'/sandbox/inputd.py combo $k; done'; sleep 0.6; }
+  # Keys in the first moment: soon SECONDS KEY…
+  soon() { shut; in_box 'rm -f '"$calls"'; "$PY" -I '"$W"'/test/soon.py "$1" power '"$*"; sleep 0.6; }
   local entries='.power.wrap = [$fake, "wrap"] | .power.entries = [
     {id: "windows", title: "Windows", icon: "windows", keywords: "reboot into Windows", confirm: "Reboot into Windows?", wrap: true, run: [$fake, "other", "one argument"]},
     {id: "exit", title: "Restart hyprland", icon: "hyprland", confirm: "Restart hyprland?", run: [$fake, "exit"]}]'
