@@ -1,26 +1,23 @@
-//! The two pieces of a menu: the field that one types in, and the panel below it. The picker is made of them too.
-use crate::{blob::{Blob, Shape}, spring::animated, theme::{SCOPE, SURFACE, glyph}};
+//! The field of a menu, that one types in.
+use crate::{blob::{Blob, Shape}, cell::glyph, spring::animated, theme::SCOPE};
 use gtk4::{Align, Orientation, Widget, pango::EllipsizeMode, prelude::*};
 use protocol::Icon;
 
-/// How wide both are, if there is room on the monitor
+/// How wide it is, if there is room on the monitor
 pub const WIDTH: i32 = 760;
-/// Between the field and the panel, and between the edge of a panel and what is in it
+/// Between the field and the panel, and between the edge of the panel and what is in it
 pub const PAD: i32 = 12;
 /// How high a field is at least
 pub const HEIGHT: i32 = 88;
 /// The same with a hint in it
 pub const HEIGHT_HINT: i32 = 104;
-/// The shape behind the icon. It turns with [`Blob::set_shape`]
+/// The shape behind the icon
 pub const COOKIE: Shape = Shape { lobes: 9, size: 64.0, depth: 0.06, turn: 0.0 };
 
 /// An icon on a cookie, what one types with a hint below it, and a word at the end
 pub struct Field {
-    /// The field itself. Its colors are those of its accent, see [`set_accent`](crate::theme::set_accent)
     pub root: gtk4::Box,
-    /// Behind the icon
     pub cookie: Blob,
-    /// At the end. `confirm` as a class of it is a question, and `danger` with it one about something that cannot be undone
     pub status: gtk4::Label,
     icon: gtk4::Overlay,
     sign: gtk4::Label,
@@ -29,7 +26,6 @@ pub struct Field {
 }
 
 impl Field {
-    /// Around `input`, which is a [`gtk4::Text`] in the shell. The field becomes higher with it
     pub fn new(input: &impl IsA<Widget>) -> Self {
         let cookie = Blob::new(COOKIE);
         cookie.set_size_request(64, 64);
@@ -79,11 +75,4 @@ impl Field {
         self.portrait.set_widget_name(&name);
         match &icon.path { Some(path) => self.portrait.set_from_file(Some(path)), None => self.portrait.set_icon_name(Some(&name)) }
     }
-}
-
-/// The panel below a field. What is in it keeps its own style, see [`SURFACE`]
-pub fn panel() -> gtk4::Box {
-    let panel = gtk4::Box::builder().css_classes(["panel", SURFACE]).orientation(Orientation::Vertical).build();
-    if !animated() { panel.add_css_class("still") }
-    panel
 }

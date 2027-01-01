@@ -46,7 +46,7 @@ A plugin with the name of a built in menu replaces it. Those are `search`, `clip
 
 ## A window of its own
 
-What no menu can show is a program that draws its own window. If that should look like the shell, the crate `wayland-shell-daemon` is also a library: the field and the panel of the menus, the theme with its colors and type, the shapes and the springs. It has a style sheet that leaves the rest of the program alone. [daemon/examples/overlay.rs](../daemon/examples/overlay.rs) is such a window, and the comments of [lib.rs](../daemon/src/lib.rs) and [theme.rs](../daemon/src/theme.rs) say how it works. They need GTK 4.20.
+What no menu can show is a program that draws its own window. If that should look like the shell, the crate `wayland-shell-daemon` is also a library: the theme with its colors and type, the panel of the menus, the shapes and the springs. It has a style sheet that leaves the rest of the program alone. [daemon/examples/overlay.rs](../daemon/examples/overlay.rs) is such a window, and the comments of [lib.rs](../daemon/src/lib.rs) and [theme.rs](../daemon/src/theme.rs) say how it works. They need GTK 4.20.
 
 ```toml
 wayland-shell-daemon = { git = "https://github.com/m4r1vs/marius-wayland-shell", rev = "…", default-features = false }

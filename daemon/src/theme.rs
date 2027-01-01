@@ -1,11 +1,11 @@
 //! Colors, type and the style sheet of the shell.
 //!
 //! [`install`] loads the sheet for a display. It reaches only widgets with one of two classes, so that a program can have
-//! a sheet of its own next to it:
+//! a sheet of its own next to it.
 //!
-//! - [`SCOPE`]: the widget and all that is in it. [`Field`](crate::Field) has it. Text in there has the font and the weight of the shell,
-//!   and the classes of its type: `title`, `subtitle`, `hint`, `caption`, `detail`, `heading`, and `text` in a `body`.
-//! - [`SURFACE`]: the widget alone, whatever is in it. [`panel`](crate::panel) has it, as the answer in a panel can belong to another sheet.
+//! - [`SCOPE`]: the widget and all that is in it. It is for the field that one types in, with `search` as its other class.
+//!   Text in there has the font and the weight of the shell, and the classes of its type: `title`, `subtitle`, `hint`, `caption`, `detail`, `heading`, and `text` in a `body`.
+//! - [`SURFACE`]: the widget alone, whatever is in it. [`panel`] has it, as the answer in a panel can belong to another sheet.
 //!   A window with it and the shell's `picker` is transparent.
 //!
 //! The color roles are there for every sheet, with a name that no other has: `var(--shell-primary)`, `var(--shell-surface-container)`.
@@ -14,10 +14,10 @@
 //! All programs are told the same by their environment: `WAYLAND_SHELL_THEME` is a file with the roles of Material 3 for `dark` and
 //! `light` (without it `~/.config/wayland-shell/theme.json`, and without that colors that are built in), `WAYLAND_SHELL_FONT` are
 //! font families as in CSS, and `WAYLAND_SHELL_MOTION` is for [`spring::motion`](crate::spring::motion).
-use crate::spring::motion;
+use crate::spring::{animated, motion};
 use gtk4::{Settings, gdk, gio, glib, prelude::*};
 use protocol::Accent;
-use std::{cell::RefCell, collections::HashMap, env, fmt::Write, fs, path::PathBuf, sync::LazyLock};
+use std::{cell::RefCell, collections::HashMap, env, fmt::Write, fs, path::PathBuf};
 
 /// Class of a widget that looks like the shell, with all that is in it
 pub const SCOPE: &str = "wayland-shell";
@@ -35,10 +35,11 @@ pub fn is_dark() -> bool { THEME.with_borrow(|(dark, _, _)| *dark) }
 /// Another number for each change of the colors, for what was made with old ones
 pub fn version() -> u64 { THEME.with_borrow(|(_, version, _)| *version) }
 
-/// The sign for the name of an icon, in the icon font that comes after the font of the shell
-pub fn glyph(name: &str) -> &'static str {
-    static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("icons.json")).expect("icons"));
-    GLYPHS.get(name).map_or("󰋖", String::as_str)
+/// The panel of a menu. What is in it keeps its own style, see [`SURFACE`]
+pub fn panel() -> gtk4::Box {
+    let panel = gtk4::Box::builder().css_classes(["panel", SURFACE]).orientation(gtk4::Orientation::Vertical).build();
+    if !animated() { panel.add_css_class("still") }
+    panel
 }
 
 /// The group of roles that a field or a panel takes its accent from

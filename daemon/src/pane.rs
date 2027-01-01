@@ -1,6 +1,6 @@
 //! What is beside the list: a preview of the selected row. It keeps what it shows until there is something for the next
 //! row, so it never is empty in between, and only what one can see is made at once.
-use crate::{cell::Images, markdown, spring::*, steps::Steps, theme::{self, color, glyph}};
+use crate::{cell::{Images, glyph}, markdown, spring::*, steps::Steps, theme::{self, color}};
 use gtk4::{gdk_pixbuf, glib, graphene, pango::{EllipsizeMode, WrapMode}, prelude::*};
 use protocol::{Entry, Preview, Step};
 use std::{cell::{Cell, RefCell}, path::Path, rc::Rc, time::{Duration, SystemTime}};

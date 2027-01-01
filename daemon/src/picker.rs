@@ -1,5 +1,5 @@
 //! The window of all menus. It exists once and shows what the current session sends.
-use crate::{blob::Shape, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, BUTTON, Cell as RowCell, HEIGHT, INSIDE, Images, Kind, Look}, field::{self, Field, HEIGHT as SEARCH}, pane::Pane, server::{self, Given}, spring::*, stage::{Rect, Stage}, theme::{self, SCOPE, glyph}};
+use crate::{blob::Shape, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, BUTTON, Cell as RowCell, HEIGHT, INSIDE, Images, Kind, Look, glyph}, field::{self, Field, HEIGHT as SEARCH}, pane::Pane, server::{self, Given}, spring::*, stage::{Rect, Stage}, theme::{self, SCOPE}};
 use async_channel::Sender;
 use gtk4::{gdk, gio, glib, graphene, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer as Shell, LayerShell};
@@ -244,7 +244,7 @@ impl Picker {
         let both = gtk4::Box::builder().spacing(PAD as i32).build();
         both.append(&stage);
         both.append(&pane.root);
-        let panel = field::panel();
+        let panel = theme::panel();
         let body = Block::new(images.clone());
         let footer = gtk4::Box::builder().css_classes(["footer"]).spacing(8).halign(gtk4::Align::End).height_request(FOOTER).visible(false).build();
         let mut chips: Vec<Chip> = (0..6).map(|_| {

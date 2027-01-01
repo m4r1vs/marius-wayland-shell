@@ -1,12 +1,12 @@
-//! A window of another program that looks like the shell: the field and a panel, with an answer that has a style sheet of its
-//! own. Enter answers, Esc ends it. In a sandbox, or it opens in your session:
+//! A window of another program that looks like the shell: a bar of its own and a panel, with an answer that has a style sheet of
+//! its own. Enter answers, Esc ends it. In a sandbox, or it opens in your session:
 //! `cargo run -p wayland-shell-daemon --example overlay --no-default-features`
 use gtk4::{gdk, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::{io::BufReader, time::Duration};
-use wayland_shell_daemon::{Field, blob::Shape, canvas::Canvas, field, panel, protocol::{self, Empty, FromShell, Icon, Request}, theme};
+use wayland_shell_daemon::{canvas::Canvas, protocol::{self, Empty, FromShell, Request}, theme};
 
-/// It has the names of the shell in it on purpose. Neither of both sheets changes what the other one draws
+/// It has names of the shell in it on purpose, and does not change what the other sheet draws
 const OWN: &str = "
 :root { --primary: #4527a0; --surface: red; }
 .answer { padding: 20px 24px; font-family: serif; font-size: 20px; font-weight: 400; }
@@ -29,10 +29,9 @@ fn open(app: &gtk4::Application) {
     gtk4::style_context_add_provider_for_display(&display, &css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     let text = gtk4::Text::builder().placeholder_text("Ask something…").hexpand(true).build();
-    let field = Field::new(&text);
-    field.set_icon(Icon::name("edit").as_ref(), false);
-    field.set_hint(Some("This window is not one of the shell"));
-    let (answer, panel) = (gtk4::Box::builder().css_classes(["answer"]).orientation(gtk4::Orientation::Vertical).spacing(8).build(), panel());
+    let bar = gtk4::Box::builder().css_classes(["search", theme::SCOPE]).height_request(88).build();
+    bar.append(&text);
+    let (answer, panel) = (gtk4::Box::builder().css_classes(["answer"]).orientation(gtk4::Orientation::Vertical).spacing(8).build(), theme::panel());
     // With `max_width_chars` a long text has more lines and does not make the window wider
     let label = |text: &str, class: &str| gtk4::Label::builder().label(text).css_classes([class]).xalign(0.0).wrap(true).max_width_chars(1).build();
     let title = label("An answer", "title");
@@ -42,8 +41,8 @@ fn open(app: &gtk4::Application) {
     answer.append(&badge);
     panel.append(&answer);
 
-    let content = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(field::PAD).width_request(field::WIDTH).build();
-    content.append(&field.root);
+    let content = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(12).width_request(760).build();
+    content.append(&bar);
     content.append(&panel);
     // The surface is as large as the monitor, and clicks beside the two pieces reach the windows below
     let window = gtk4::Window::builder().application(app).css_classes([theme::SURFACE]).child(&Canvas::new(&content, 480)).build();
@@ -54,7 +53,6 @@ fn open(app: &gtk4::Application) {
     window.set_keyboard_mode(KeyboardMode::Exclusive);
     for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] { window.set_anchor(edge, true) }
 
-    text.connect_changed(move |text| field.cookie.set_shape(Shape { turn: 0.12 * f64::from(text.text_length()), ..field::COOKIE }, true));
     text.connect_activate(move |text| { title.set_text(&text.text()); text.set_text("") });
     let keys = gtk4::EventControllerKey::new();
     let this = window.clone();
