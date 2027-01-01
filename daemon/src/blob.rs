@@ -4,11 +4,16 @@ use crate::spring::*;
 use gtk4::{glib, gsk, prelude::*, subclass::prelude::*};
 use std::{cell::{Cell, RefCell}, f64::consts::TAU};
 
+/// A circle with waves around it
 #[derive(Clone, Copy, PartialEq)]
 pub struct Shape {
+    /// How many waves
     pub lobes: u32,
+    /// From one side to the other
     pub size: f64,
+    /// How deep the waves are, as a part of the radius
     pub depth: f64,
+    /// In radians
     pub turn: f64,
 }
 
@@ -89,11 +94,13 @@ mod imp {
 }
 
 glib::wrapper! {
+    /// The widget. Its node in CSS is `blob`
     pub struct Blob(ObjectSubclass<imp::Blob>)
         @extends gtk4::Widget, @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
 impl Blob {
+    /// It has this shape at once. How much room it gets is up to its size request
     pub fn new(shape: Shape) -> Self {
         let blob: Self = glib::Object::new();
         blob.set_shape(shape, false);
@@ -101,7 +108,9 @@ impl Blob {
     }
     /// Instead of the color of the style sheet
     pub fn set_fill(&self, fill: Option<gtk4::gdk::RGBA>) { self.imp().fill.set(fill); self.queue_draw() }
+    /// Two or more, from one corner to the other. With less it has the one color
     pub fn set_colors(&self, colors: Vec<gtk4::gdk::RGBA>) { self.imp().colors.replace(colors); self.queue_draw() }
+    /// Waves that go out from it: how far they are, where 1 is once all the way, and how much is seen of them from 0 to 1
     pub fn set_waves(&self, at: f64, seen: f64) { if self.imp().waves.replace((at, seen)) != (at, seen) { self.queue_draw() } }
     /// Only turns it, while its size and waves still move
     pub fn turn(&self, turn: f64) {
@@ -110,6 +119,7 @@ impl Blob {
         self.imp().springs.set(springs);
         self.queue_draw();
     }
+    /// Changes into this shape, on springs if it is `animate`d
     pub fn set_shape(&self, shape: Shape, animate: bool) {
         let imp = self.imp();
         imp.lobes.set(shape.lobes);

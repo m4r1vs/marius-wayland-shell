@@ -1,15 +1,12 @@
 //! The window of all menus. It exists once and shows what the current session sends.
-use crate::{blob::{Blob, Shape}, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, BUTTON, Cell as RowCell, HEIGHT, INSIDE, Images, Kind, Look, glyph}, pane::Pane, server::{self, Given}, spring::*, stage::{Rect, Stage}};
+use crate::{blob::Shape, body::{Body as Block, cut}, canvas::{Canvas, EDGE}, cell::{AROUND, BUTTON, Cell as RowCell, HEIGHT, INSIDE, Images, Kind, Look}, field::{self, Field, HEIGHT as SEARCH}, pane::Pane, server::{self, Given}, spring::*, stage::{Rect, Stage}, theme::{self, SCOPE, glyph}};
 use async_channel::Sender;
 use gtk4::{gdk, gio, glib, graphene, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer as Shell, LayerShell};
 use protocol::*;
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, rc::Rc, time::Duration};
 
-const SEARCH: i32 = 88;
-/// With a hint in it
-const SEARCH_HINT: i32 = 104;
-const PAD: f64 = 12.0;
+const PAD: f64 = field::PAD as f64;
 const GAP: f64 = 4.0;
 const ROW: f64 = 72.0;
 /// For rows with several lines of text
@@ -165,14 +162,8 @@ pub struct Picker {
     window: gtk4::Window,
     canvas: Canvas,
     content: gtk4::Box,
-    search: gtk4::Box,
-    icon: gtk4::Overlay,
-    cookie: Blob,
-    sign: gtk4::Label,
-    portrait: gtk4::Image,
+    field: Field,
     text: gtk4::Text,
-    hint: gtk4::Label,
-    status: gtk4::Label,
     note: gtk4::Label,
     panel: gtk4::Box,
     body: Block,
@@ -239,22 +230,7 @@ fn score(item: &Item, words: &[&str], full: Option<&str>, loose: bool) -> Option
 impl Picker {
     pub fn new(app: &gtk4::Application) -> Rc<Self> {
         let text = gtk4::Text::builder().hexpand(true).build();
-        let cookie = Blob::new(Shape { lobes: 9, size: 64.0, depth: 0.06, turn: 0.0 });
-        cookie.set_size_request(64, 64);
-        let icon = gtk4::Overlay::builder().child(&cookie).valign(gtk4::Align::Center).build();
-        let sign = gtk4::Label::new(None);
-        icon.add_overlay(&sign);
-        let portrait = gtk4::Image::builder().visible(false).build();
-        icon.add_overlay(&portrait);
-        icon.set_measure_overlay(&portrait, true);
-        // Labels fill the width that there is. With `max_width_chars` a long text does not ask for more, or the window would become wider
-        let hint = gtk4::Label::builder().css_classes(["about-text"]).xalign(0.0).max_width_chars(1).ellipsize(gtk4::pango::EllipsizeMode::End).visible(false).build();
-        let texts = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).valign(gtk4::Align::Center).hexpand(true).build();
-        texts.append(&text);
-        texts.append(&hint);
-        let status = gtk4::Label::builder().css_classes(["status"]).valign(gtk4::Align::Center).max_width_chars(32).ellipsize(gtk4::pango::EllipsizeMode::End).build();
-        let search = gtk4::Box::builder().css_classes(["search"]).spacing(20).height_request(SEARCH).overflow(gtk4::Overflow::Hidden).build();
-        for w in [icon.upcast_ref::<gtk4::Widget>(), texts.upcast_ref(), status.upcast_ref()] { search.append(w) }
+        let field = Field::new(&text);
         let note = gtk4::Label::builder().css_classes(["note"]).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar).max_width_chars(1).xalign(0.0).visible(false).build();
         let stage = Stage::new();
         let ruler = gtk4::Label::builder().css_classes(["title", "long"]).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar)
@@ -266,7 +242,7 @@ impl Picker {
         let both = gtk4::Box::builder().spacing(PAD as i32).build();
         both.append(&stage);
         both.append(&pane.root);
-        let panel = gtk4::Box::builder().css_classes(["panel"]).orientation(gtk4::Orientation::Vertical).build();
+        let panel = field::panel();
         let body = Block::new(images.clone());
         let footer = gtk4::Box::builder().css_classes(["footer"]).spacing(8).halign(gtk4::Align::End).height_request(FOOTER).visible(false).build();
         let mut chips: Vec<Chip> = (0..6).map(|_| {
@@ -279,11 +255,11 @@ impl Picker {
         let moves = chips.remove(0);
         for w in [note.upcast_ref::<gtk4::Widget>(), body.root.upcast_ref(), both.upcast_ref(), footer.upcast_ref()] { panel.append(w) }
         let content = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(PAD as i32).build();
-        content.append(&search);
+        content.append(&field.root);
         content.append(&panel);
         // A grid with all of its rows is in the middle, a little above it
         let canvas = Canvas::new(&content, SEARCH + 4 * PAD as i32 + (ROWS * (CELL + GAP)) as i32 + 40);
-        let window = gtk4::Window::builder().application(app).css_classes(["picker"]).child(&canvas).build();
+        let window = gtk4::Window::builder().application(app).css_classes(["picker", SCOPE]).child(&canvas).build();
         window.init_layer_shell();
         window.set_namespace(Some("wayland-shell-picker"));
         window.set_layer(Shell::Overlay);
@@ -297,7 +273,7 @@ impl Picker {
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), waves: still(motion().default), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, wave: 0.0, arrived: HashSet::new(), typed: 0, pointer: None, slid: None, grab: None, held: false, asked: 0, frames: vec![],
         };
-        let picker = Rc::new(Self { window, canvas, content, search, icon, cookie, sign, portrait, text, hint, status, note, panel, body, stage, pane, heads: RefCell::default(), footer, chips, moves, ruler, images, held: Cell::default(), model: RefCell::new(model) });
+        let picker = Rc::new(Self { window, canvas, content, field, text, note, panel, body, stage, pane, heads: RefCell::default(), footer, chips, moves, ruler, images, held: Cell::default(), model: RefCell::new(model) });
         picker.connect();
         if !animated() { picker.window.add_css_class("still") }
         // Styles, fonts and the first widgets are loaded now and not when it opens
@@ -1019,23 +995,18 @@ impl Picker {
         let m = self.model.borrow();
         let v = &m.view;
         self.text.set_placeholder_text(v.placeholder.as_deref().or((v.input != Input::None).then_some("Search…")));
-        let hint = v.hint.as_deref().filter(|t| !t.is_empty());
-        self.hint.set_visible(hint.is_some());
-        self.hint.set_text(hint.unwrap_or_default());
-        self.search.set_height_request(if hint.is_some() { SEARCH_HINT } else { SEARCH });
-        self.sign_is(v.icon.as_ref(), v.busy, hint.is_some());
-        for (class, on) in [("secondary", v.accent == Accent::Secondary), ("tertiary", v.accent == Accent::Tertiary), ("off", v.accent == Accent::Off)] {
-            for w in [self.search.upcast_ref::<gtk4::Widget>(), self.panel.upcast_ref()] { if on { w.add_css_class(class) } else { w.remove_css_class(class) } }
-        }
+        self.field.set_hint(v.hint.as_deref());
+        self.field.set_icon(v.icon.as_ref(), v.busy);
+        for w in [&self.field.root, &self.panel] { theme::set_accent(w, v.accent) }
         for (class, on) in [("grid", m.grid()), ("pictures", m.pictures)] { if on { self.panel.add_css_class(class) } else { self.panel.remove_css_class(class) } }
         // Above pictures it stays as wide as elsewhere
-        self.search.set_halign(if m.pictures { gtk4::Align::Center } else { gtk4::Align::Fill });
-        self.search.set_width_request(if m.pictures { NARROW.min(m.wide().0) } else { -1 });
+        self.field.root.set_halign(if m.pictures { gtk4::Align::Center } else { gtk4::Align::Fill });
+        self.field.root.set_width_request(if m.pictures { NARROW.min(m.wide().0) } else { -1 });
         let asked = m.confirm.as_ref().map(|(_, action)| action);
         let confirm = asked.and_then(|action| action.confirm.clone());
-        self.status.set_css_classes(match asked { Some(action) if action.danger => &["status", "confirm", "danger"], Some(_) => &["status", "confirm"], None => &["status"] });
+        self.field.status.set_css_classes(match asked { Some(action) if action.danger => &["status", "confirm", "danger"], Some(_) => &["status", "confirm"], None => &["status"] });
         // Only what the menu itself finds worth saying. Not how many rows there are
-        self.status.set_text(&confirm.or(v.status.clone()).unwrap_or_default());
+        self.field.status.set_text(&confirm.or(v.status.clone()).unwrap_or_default());
         let other = v.other.as_ref().filter(|_| m.shown.is_empty() && !self.text.text().is_empty()).map(|a| a.label.as_str());
         let empty = v.empty.as_deref().filter(|_| !v.busy && m.items.iter().all(|i| i.row.id == OTHER)).filter(|t| !t.is_empty());
         let good = m.note.as_ref().map(|(text, _)| format!("{}  {text}", glyph("check")));
@@ -1070,25 +1041,7 @@ impl Picker {
         self.panel.set_visible(!m.shown.is_empty() || note.is_some() || v.body.is_some() || m.motion.height.value > 1.0);
         drop(m);
         let turn = self.model.borrow().turn;
-        self.cookie.set_shape(Shape { lobes: 9, size: 64.0, depth: 0.06, turn }, true);
-    }
-
-    /// The icon of the field. A picture is there without a shape around it, only while the page is busy that turns behind it
-    fn sign_is(&self, icon: Option<&Icon>, busy: bool, high: bool) {
-        let picture = icon.filter(|i| i.path.is_some() || i.app.is_some());
-        self.sign.set_text(if picture.is_some() { "" } else { icon.and_then(|i| i.name.as_deref().map(glyph).or(i.text.as_deref())).unwrap_or("󰍉") });
-        self.cookie.set_opacity(if picture.is_none() || busy { 1.0 } else { 0.0 });
-        self.portrait.set_visible(picture.is_some());
-        let Some(icon) = picture else { return self.icon.set_size_request(-1, -1) };
-        let size = match icon.path.is_some() { false => 56, _ if high => SEARCH_HINT - 16, _ => SEARCH - 16 };
-        // As much room as without the cookie, so the text next to it stays where it is
-        self.icon.set_size_request(size.max(64), -1);
-        self.portrait.set_pixel_size(if busy { 48 } else { size });
-        // Not again for each key that is typed
-        let name = icon.path.as_ref().map_or_else(|| icon.app.clone().unwrap_or_default(), |p| p.to_string_lossy().into_owned());
-        if self.portrait.widget_name() == name { return }
-        self.portrait.set_widget_name(&name);
-        match &icon.path { Some(path) => self.portrait.set_from_file(Some(path)), None => self.portrait.set_icon_name(Some(&name)) }
+        self.field.cookie.set_shape(Shape { turn, ..field::COOKIE }, true);
     }
 
     /// Above and below the rows in the panel
@@ -1135,8 +1088,7 @@ impl Picker {
             let mut guard = self.model.borrow_mut();
             let m = &mut *guard;
             let (width, inside) = m.wide();
-            let field = if self.hint.get_visible() { SEARCH_HINT } else { SEARCH };
-            m.room = (m.monitor.1 - self.canvas.top(m.monitor.1) - field - if m.grid() { 4 } else { 3 } * PAD as i32 - self.others(width - 2 * PAD as i32, m.view.layout == Layout::Text) - EDGE) as f64;
+            m.room = (m.monitor.1 - self.canvas.top(m.monitor.1) - self.field.height() - if m.grid() { 4 } else { 3 } * PAD as i32 - self.others(width - 2 * PAD as i32, m.view.layout == Layout::Text) - EDGE) as f64;
             self.content.set_width_request(width);
             m.width = inside;
             m.wheel = false;
@@ -1210,7 +1162,7 @@ impl Picker {
                 for cell in m.cells.values_mut() { for s in &mut cell.off { going |= s.step(dt) } }
                 if m.view.busy && !m.view.scan && m.open && animated() {
                     m.turn += dt * 1.6;
-                    this.cookie.set_shape(Shape { lobes: 9, size: 64.0, depth: 0.09, turn: m.turn }, false);
+                    this.field.cookie.set_shape(Shape { depth: 0.09, turn: m.turn, ..field::COOKIE }, false);
                     going = true;
                 }
                 if m.open && animated() && (m.view.scan || m.motion.waves.value > 0.0) {
@@ -1218,7 +1170,7 @@ impl Picker {
                     m.wave += dt / 4.5;
                     going = true;
                 }
-                this.cookie.set_waves(m.wave, m.motion.waves.value.clamp(0.0, 1.0));
+                this.field.cookie.set_waves(m.wave, m.motion.waves.value.clamp(0.0, 1.0));
                 if m.open && animated() && (m.cells.values().any(|c| c.busy) || this.pane.running()) {
                     m.spin += dt * 2.4;
                     this.pane.turn(m.spin);
@@ -1571,7 +1523,7 @@ impl Model {
         let most = self.monitor.0 - 2 * EDGE;
         if self.grid() { return (836, 796.0) }
         if self.pane().is_some() { return (WIDEST.min(most), LIST) }
-        let w = if self.view.width == Width::Wide { WIDEST } else if self.view.lines > 1 && self.view.layout != Layout::Tiles { WIDE } else { 760 }.min(most);
+        let w = if self.view.width == Width::Wide { WIDEST } else if self.view.lines > 1 && self.view.layout != Layout::Tiles { WIDE } else { field::WIDTH }.min(most);
         let w = match (self.view.layout, self.columns() as i32) {
             (Layout::Buttons, ..=2) => NARROW.min(most),
             // As wide as they are

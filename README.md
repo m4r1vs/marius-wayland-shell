@@ -35,7 +35,7 @@ Then bind keys to `wayland-shell menu NAME`, with the names below. The clipboard
 |---|---|
 | `protocol/` | the messages as Rust types, for plugins too |
 | `cli/` | the command, without GTK as it runs for each key press |
-| `daemon/` | the shell |
+| `daemon/` | the shell, and a library for windows that look like it |
 | `sandbox/` | an invisible Hyprland for tests |
 
 ## License

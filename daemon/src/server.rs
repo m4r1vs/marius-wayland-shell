@@ -1,6 +1,6 @@
 //! The socket, and the programs behind menus. All of it runs in threads and talks to the window
 //! through channels: a slow back end or client never holds up a frame.
-use crate::menus;
+use crate::{menus, theme::config};
 use async_channel::{Receiver, Sender, unbounded};
 use gtk4::glib;
 use protocol::*;
@@ -80,9 +80,6 @@ pub fn locked() -> Option<bool> {
         _ => None,
     }
 }
-
-/// A file of the user's configuration
-pub fn config(name: &str) -> PathBuf { glib::user_config_dir().join("wayland-shell").join(name) }
 
 pub fn listen(window: Sender<Event>) -> io::Result<()> {
     let path = socket();

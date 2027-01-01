@@ -1,5 +1,5 @@
 //! The block of a page that is there to be read: a result, or what the page is about.
-use crate::{blob::{Blob, Shape}, cell::{Images, glyph}, chart::Chart, markdown, meter::{Line, Meter, MeterKind, Ring, Signal}, pane::theme_version};
+use crate::{blob::{Blob, Shape}, cell::Images, chart::Chart, markdown, meter::{Line, Meter, MeterKind, Ring, Signal}, theme::{self, glyph}};
 use gtk4::{glib, graphene, gsk, pango::{self, EllipsizeMode, WrapMode}, prelude::*, subclass::prelude::*};
 use protocol::{Form, Level, Link, Mark, Part, Size, State};
 use std::{borrow::Cow, cell::{OnceCell, RefCell}};
@@ -220,7 +220,7 @@ impl Body {
     }
 
     pub fn show(&self, body: Option<&protocol::Body>) {
-        let version = theme_version();
+        let version = theme::version();
         {
             let cur = self.shown.borrow();
             if cur.0 == version && cur.1.as_ref() == body { return }

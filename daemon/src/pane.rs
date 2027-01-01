@@ -1,9 +1,9 @@
 //! What is beside the list: a preview of the selected row. It keeps what it shows until there is something for the next
 //! row, so it never is empty in between, and only what one can see is made at once.
-use crate::{cell::{Images, glyph}, markdown, spring::*, steps::Steps};
+use crate::{cell::Images, markdown, spring::*, steps::Steps, theme::{self, color, glyph}};
 use gtk4::{gdk_pixbuf, glib, graphene, pango::{EllipsizeMode, WrapMode}, prelude::*};
 use protocol::{Entry, Preview, Step};
-use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path, rc::Rc, time::{Duration, SystemTime}};
+use std::{cell::{Cell, RefCell}, path::Path, rc::Rc, time::{Duration, SystemTime}};
 
 /// Between the edge of the pane and what is in it
 pub const PAD: i32 = 28;
@@ -13,22 +13,6 @@ const MOST: usize = 20_000;
 const CALM: i64 = 260_000;
 /// Of a picture
 const TALL: f64 = 280.0;
-
-thread_local! {
-    /// The colors of the theme by their role, dark mode flag, and generation counter.
-    static THEME: RefCell<(bool, u64, HashMap<String, String>)> = RefCell::default();
-}
-
-pub fn set_theme(dark: bool, roles: HashMap<String, String>) {
-    THEME.with_borrow_mut(|(was_dark, version, colors)| {
-        *was_dark = dark;
-        *version += 1;
-        *colors = roles;
-    });
-}
-pub fn color(role: &str) -> String { THEME.with_borrow(|(_, _, all)| all.get(role).cloned()).unwrap_or_else(|| "#888888".into()) }
-pub fn is_dark() -> bool { THEME.with_borrow(|(dark, _, _)| *dark) }
-pub fn theme_version() -> u64 { THEME.with_borrow(|(_, version, _)| *version) }
 
 pub struct Pane {
     pub root: gtk4::Overlay,
@@ -123,7 +107,7 @@ impl Pane {
     pub fn clear(self: &Rc<Self>) { if self.shown.borrow().1 != Preview::default() { self.show(Preview::default()) } }
 
     pub fn show(self: &Rc<Self>, new: Preview) {
-        let version = theme_version();
+        let version = theme::version();
         let (old_version, old) = self.shown.replace((version, new.clone()));
         if old_version == version && old == new { return }
         // The same thing with another state: only its lines change, and the reader stays where they are

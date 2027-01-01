@@ -12,6 +12,7 @@ pub struct Scheme {
     pub default: Kind,
     /// Corners are animated by CSS, which has no springs
     pub corners: &'static str,
+    /// Without it everything is where it goes at once
     pub animated: bool,
 }
 const STANDARD: Scheme = Scheme { fast: (1400.0, 0.9), default: (700.0, 0.9), corners: "350ms cubic-bezier(0.27, 1.06, 0.18, 1)", animated: true };
@@ -19,6 +20,7 @@ const EXPRESSIVE: Scheme = Scheme { fast: (800.0, 0.6), default: (380.0, 0.8), c
 const NONE: Scheme = Scheme { corners: "0ms", animated: false, ..STANDARD };
 /// For fades and scrolling, which never overshoot
 pub const EFFECTS: Kind = (1600.0, 1.0);
+/// See [`EFFECTS`]
 pub const SCROLL: Kind = (800.0, 1.0);
 /// For something large whose movement is what one looks at
 pub const SLOW: Kind = (300.0, 0.9);
@@ -31,17 +33,22 @@ pub fn motion() -> &'static Scheme {
     static SCHEME: OnceLock<&Scheme> = OnceLock::new();
     SCHEME.get_or_init(|| match env::var("WAYLAND_SHELL_MOTION").as_deref() { Ok("expressive") => &EXPRESSIVE, Ok("none") => &NONE, _ => &STANDARD })
 }
+/// Whether anything moves
 pub fn animated() -> bool { motion().animated }
 
+/// A number on its way to another one
 #[derive(Clone, Copy)]
 pub struct Spring {
+    /// Where it is now
     pub value: f64,
+    /// Where it goes. It can be set at any time
     pub target: f64,
     speed: f64,
     kind: Kind,
 }
 
 impl Spring {
+    /// One that rests
     pub fn new(value: f64, kind: Kind) -> Self {
         Self { value, target: value, speed: 0.0, kind }
     }
@@ -51,10 +58,11 @@ impl Spring {
         self.kind = if (to - self.value).abs() > FAR { SPIN } else { motion().default };
         self.target = to;
     }
+    /// It rests there at once
     pub fn jump(&mut self, to: f64) {
         *self = Self::new(to, self.kind);
     }
-    /// Exact solution, so a late frame does not change the curve. Returns whether it still moves.
+    /// Exact solution, so a late frame does not change the curve. `dt` is in seconds. Returns whether it still moves.
     pub fn step(&mut self, dt: f64) -> bool {
         let (stiffness, ratio) = self.kind;
         let w = stiffness.sqrt();

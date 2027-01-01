@@ -1,13 +1,8 @@
 //! The widgets of one row. They are used again for other rows.
-use crate::{blob::{Blob, Shape}, meter::{Meter, MeterKind, Ring, Signal}, photo::Photo, spring::*, stage::Rect, steps::Steps};
+use crate::{blob::{Blob, Shape}, meter::{Meter, MeterKind, Ring, Signal}, photo::Photo, spring::*, stage::Rect, steps::Steps, theme::glyph};
 use gtk4::{Widget, gdk, gdk_pixbuf, gio, glib, graphene, prelude::*};
 use protocol::{Form, Icon, Row, Slider, State};
-use std::{cell::{OnceCell, RefCell}, collections::HashMap, path::{Path, PathBuf}, sync::LazyLock};
-
-pub fn glyph(name: &str) -> &'static str {
-    static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("icons.json")).expect("icons"));
-    GLYPHS.get(name).map_or("󰋖", String::as_str)
-}
+use std::{cell::{OnceCell, RefCell}, collections::HashMap, path::{Path, PathBuf}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {

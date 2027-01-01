@@ -42,11 +42,13 @@ mod imp {
 }
 
 glib::wrapper! {
+    /// The widget, for a window that is anchored to all edges
     pub struct Canvas(ObjectSubclass<imp::Canvas>)
         @extends gtk4::Widget, @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
 impl Canvas {
+    /// `usual` is the height of a child that is in the middle of the monitor
     pub fn new(child: &impl IsA<gtk4::Widget>, usual: i32) -> Self {
         let canvas: Self = glib::Object::new();
         canvas.imp().usual.set(usual);
@@ -60,6 +62,7 @@ impl Canvas {
     /// Where the child begins
     pub fn top(&self, height: i32) -> i32 { ((height - self.imp().usual.get()) / 2).max(EDGE) }
 
+    /// With it, clicks go through the child as well
     pub fn set_quiet(&self, quiet: bool) {
         if self.imp().quiet.replace(quiet) != quiet { let last = self.imp().region.take(); if let Some(at) = last { self.let_through(at) } }
     }

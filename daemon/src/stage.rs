@@ -3,8 +3,9 @@
 use gtk4::{glib, graphene, gsk, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
 
+/// A place on a [`Stage`], from its upper left corner
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
-pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+pub struct Rect { /** From the left */ pub x: f64, /** From the top */ pub y: f64, /** Width */ pub w: f64, /** Height */ pub h: f64 }
 
 mod imp {
     use super::*;
@@ -42,21 +43,27 @@ mod imp {
 }
 
 glib::wrapper! {
+    /// The widget. Its node in CSS is `stage`
     pub struct Stage(ObjectSubclass<imp::Stage>)
         @extends gtk4::Widget, @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
 impl Stage {
+    /// Without children and without a size. What does not fit into it is cut off
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let stage: Self = glib::Object::new();
         stage.set_overflow(gtk4::Overflow::Hidden);
         stage
     }
+    /// It is not seen before it has a place
     pub fn add(&self, child: &impl IsA<gtk4::Widget>) { child.set_parent(self) }
+    /// How large the stage is, whatever is on it
     pub fn resize(&self, width: i32, height: i32) {
         let imp = self.imp();
         if (imp.width.replace(width), imp.height.replace(height)) != (width, height) { self.queue_resize() }
     }
+    /// Where each child is, all of them at once, and how far down it is scrolled. A child that is not in there keeps no place, so hide it
     pub fn place(&self, scroll: f64, places: Vec<(gtk4::Widget, Rect)>) {
         let imp = self.imp();
         imp.scroll.set(scroll);

@@ -3,7 +3,7 @@
 //! Matches the typography, spacing, code palette, and math rendering of Hey Computer's
 //! editorial stylesheet (`viewer.css`, `code.json`, `Euler-Math.otf`) directly on the
 //! launcher's Material 3 surface with zero WebKit overhead.
-use crate::{cell::Images, pane::{color, is_dark, place}};
+use crate::{cell::Images, pane::place, theme::{color, is_dark}};
 use gtk4::{gdk, gdk_pixbuf, gio, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 use hypher::{Lang, hyphenate};
 use markdown_reformed::{

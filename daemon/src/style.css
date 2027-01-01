@@ -1,4 +1,4 @@
-/* The palette comes in front of this as variables, see main.rs */
+/* The palette comes in front of this as variables, and each rule only reaches the widgets of the shell, see theme.rs */
 * { font-weight: 600; }
 window { background: none; color: var(--on-surface); }
 
@@ -19,7 +19,7 @@ window { background: none; color: var(--on-surface); }
 .status.confirm { padding: 8px 18px; margin-right: -16px; border-radius: 24px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .status.danger { background: var(--error); color: var(--on-error); }
 
-.panel { padding: 12px; background: var(--surface); transition: background-color 200ms; }
+.panel { padding: 12px; background: var(--surface); color: var(--on-surface); transition: background-color 200ms; }
 .note { padding: 18px 28px; font-size: 18px; font-weight: 500; border-radius: 32px; color: var(--on-surface-variant); }
 .note.error { margin-bottom: 4px; background: var(--error-container); color: var(--on-error-container); }
 /* No color of the wallpaper: each of them can be nearly that of an error */

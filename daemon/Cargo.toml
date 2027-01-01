@@ -4,21 +4,31 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-# One for each menu that is written by itself: `--no-default-features --features ssh` builds without the others
+[[bin]]
+name = "wayland-shell-daemon"
+path = "src/main.rs"
+required-features = ["shell"]
 [features]
-default = ["power", "ssh", "bluetooth", "wifi"]
-power = []
-ssh = []
-bluetooth = []
-wifi = []
+default = ["shell", "power", "ssh", "bluetooth", "wifi"]
+# The shell itself. Without it the library has only what another program needs to look like the shell, and then it needs
+# neither the Markdown renderer nor `WAYLAND_SHELL_EMOJI` to build
+shell = ["dep:async-channel", "dep:gtk4-layer-shell", "dep:gio-unix", "dep:markdown-reformed", "dep:markdown-reformed-gtk4", "dep:hypher"]
+# One for each menu that is written by itself: `--no-default-features --features ssh` builds without the others
+power = ["shell"]
+ssh = ["shell"]
+bluetooth = ["shell"]
+wifi = ["shell"]
 [dependencies]
 protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-async-channel = "2"
+async-channel = { version = "2", optional = true }
 gtk4 = { version = "0.11", features = ["v4_20"] }
+gtk4-layer-shell = { version = "0.9", optional = true }
+gio-unix = { version = "0.22", features = ["v2_82"], optional = true }
+markdown-reformed = { git = "https://github.com/m4r1vs/markdown-reformed", rev = "cbe112a1f851ed5fbfaa6111417e6eac051ef35d", features = ["math"], optional = true }
+markdown-reformed-gtk4 = { git = "https://github.com/m4r1vs/markdown-reformed", rev = "cbe112a1f851ed5fbfaa6111417e6eac051ef35d", optional = true }
+hypher = { version = "0.1.8", default-features = false, features = ["english", "german"], optional = true }
+# For the example, which is a program of its own
+[dev-dependencies]
 gtk4-layer-shell = "0.9"
-gio-unix = { version = "0.22", features = ["v2_82"] }
-markdown-reformed = { git = "https://github.com/m4r1vs/markdown-reformed", rev = "cbe112a1f851ed5fbfaa6111417e6eac051ef35d", features = ["math"] }
-markdown-reformed-gtk4 = { git = "https://github.com/m4r1vs/markdown-reformed", rev = "cbe112a1f851ed5fbfaa6111417e6eac051ef35d" }
-hypher = { version = "0.1.8", default-features = false, features = ["english", "german"] }
