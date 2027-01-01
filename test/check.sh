@@ -227,7 +227,10 @@ launcher() {
   # Opens it, types what is given and says what has started, as soon as it has. A busy machine takes longer
   start() {
     in_box 'for i in {1..60}; do [ "$($1 get | jq -r .states.menu)" = null ] && break; sleep 0.05; done; rm -f /tmp/sbx/launched; $1 menu search'; sleep 0.6; [ -z "${1:-}" ] || key "$1"; [ -z "${2:-}" ] || shot "$2"
-    combo enter 0.1; in_box 'for i in {1..100}; do [ -s /tmp/sbx/launched ] && break; sleep 0.05; done; sleep 0.2; cat /tmp/sbx/launched'
+    # The history is a new file after each launch, and it is written after the program has started
+    local i last; last=$(stat -c %i "$used" 2>/dev/null); combo enter 0.1
+    in_box 'for i in {1..100}; do [ -s /tmp/sbx/launched ] && break; sleep 0.05; done; sleep 0.2; cat /tmp/sbx/launched'
+    for i in {1..60}; do [ "$(stat -c %i "$used" 2>/dev/null)" = "$last" ] || break; sleep 0.05; done
   }
   rm -f "$used"; printf '%s\n' "3 qqtool-writer.desktop" "40 paint-qqtool.desktop" "not a line of rofi" >"$run/cache/rofi3.druncache"
   ok "launcher: starts with the order of rofi" "$(start "" launcher)" "Paint Qqtool"; ok "launcher: and counts from there" "$(jq -c '[.[] | add] | sort' "$used")" "[3,41]"
