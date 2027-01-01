@@ -17,6 +17,8 @@ pub enum Event {
     End(u64, Option<String>),
     Stats(Sender<FromShell>),
     Warm(Vec<Row>),
+    /// Close the menu that is open, and say when its window has given up the keyboard
+    Close(Sender<FromShell>),
 }
 
 /// What the caller has added to the name of a menu
@@ -130,6 +132,7 @@ fn client(stream: UnixStream, window: Sender<Event>, at: i64) -> io::Result<()> 
         }
         Request::Dnd(dnd) => { change(|s| if dnd.on { s.dnd.insert(dnd.by); } else { s.dnd.remove(&dnd.by); }); write(&to, &FromShell::Ok(Empty {})) }
         Request::Stats(_) => { let _ = window.send_blocking(Event::Stats(sender)); answer_all(answers); Ok(()) }
+        Request::Close(_) => { let _ = window.send_blocking(Event::Close(sender)); answer_all(answers); Ok(()) }
         Request::Lock(_) | Request::Refresh(_) => Err(io::Error::other("this version has no bar and no lock screen yet")),
     }
 }

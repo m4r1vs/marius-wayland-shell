@@ -28,6 +28,7 @@ pub fn run() -> glib::ExitCode {
                     server::Event::Warm(rows) => picker.warm(rows),
                     server::Event::End(session, error) => picker.ended(session, error),
                     server::Event::Stats(to) => { let _ = to.try_send(protocol::FromShell::Stats(protocol::Failure { text: picker.stats() })); }
+                    server::Event::Close(to) => picker.dismiss(to),
                 }
             }
         });

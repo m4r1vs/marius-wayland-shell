@@ -177,7 +177,7 @@ message! {
 #[serde(rename_all = "lowercase")]
 // There is one of them for each connection, and never a list
 #[allow(clippy::large_enum_variant)]
-pub enum Request { Menu(Menu), Open(Open), Get(Empty), Watch(Empty), Refresh(Refresh), Dnd(Dnd), Lock(Empty), Stats(Empty) }
+pub enum Request { Menu(Menu), Open(Open), Get(Empty), Watch(Empty), Refresh(Refresh), Dnd(Dnd), Lock(Empty), Stats(Empty), Close(Empty) }
 
 /// From a back end
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

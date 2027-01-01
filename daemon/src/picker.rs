@@ -178,6 +178,8 @@ pub struct Picker {
     images: Images,
     /// The key that is down, by its place on the keyboard
     held: Cell<Option<u32>>,
+    /// Those who have asked to close it and wait for that
+    dismissed: RefCell<Vec<Sender<FromShell>>>,
     model: RefCell<Model>,
 }
 
@@ -273,7 +275,7 @@ impl Picker {
             motion: Motion { fade: still(EFFECTS), height: still(motion().default), scroll: still(SCROLL), waves: still(motion().default), last: 0, ticking: false },
             open: false, hold: None, query_sent: None, changing: false, version: 0, turn: 0.0, spin: 0.0, wave: 0.0, arrived: HashSet::new(), typed: 0, pointer: None, slid: None, grab: None, held: false, asked: 0, frames: vec![],
         };
-        let picker = Rc::new(Self { window, canvas, content, field, text, note, panel, body, stage, pane, heads: RefCell::default(), footer, chips, moves, ruler, images, held: Cell::default(), model: RefCell::new(model) });
+        let picker = Rc::new(Self { window, canvas, content, field, text, note, panel, body, stage, pane, heads: RefCell::default(), footer, chips, moves, ruler, images, held: Cell::default(), dismissed: RefCell::default(), model: RefCell::new(model) });
         picker.connect();
         if !animated() { picker.window.add_css_class("still") }
         // Styles, fonts and the first widgets are loaded now and not when it opens
@@ -981,9 +983,17 @@ impl Picker {
         }));
     }
 
+    /// For a program that needs the keyboard itself: `ok` once the menu has given it up, or at once if there is none
+    pub fn dismiss(self: &Rc<Self>, to: Sender<FromShell>) {
+        if self.model.borrow().session.to.is_none() { let _ = to.try_send(FromShell::Ok(Empty {})); return }
+        self.dismissed.borrow_mut().push(to);
+        self.close(Reason::Cancelled);
+    }
+
     /// Tells the session that it is over
     fn finish(&self, reason: Reason) {
         self.tell_slide(true);
+        for to in self.dismissed.take() { let _ = to.try_send(FromShell::Ok(Empty {})); }
         let mut m = self.model.borrow_mut();
         m.session.done = true;
         if let Some(to) = m.session.to.take() { let _ = to.try_send(FromShell::Closed(Closed { reason })); }

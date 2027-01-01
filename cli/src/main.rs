@@ -11,6 +11,7 @@ wayland-shell pick [OPTION]…            a list from stdin, the choice on stdou
     --other LABEL   what is typed can be chosen too, whether it is a row or not
     --json          {\"id\": …} for a row, {\"text\": …} for typed text, {\"ids\": […]} with --multi
 wayland-shell run PROGRAM [ARG]…        a back end that is not registered
+wayland-shell close                     close the menu that is open; exits once the keyboard is free
 wayland-shell get | watch               states as JSON: locked, dnd, menu, theme
 wayland-shell refresh ITEM              an item of the bar has something new
 wayland-shell dnd NAME on|off           do not disturb, for as long as NAME wants it
@@ -155,6 +156,7 @@ fn main() -> ExitCode {
         ("get", []) => ask(Request::Get(Empty {})),
         ("watch", []) => ask(Request::Watch(Empty {})),
         ("stats", []) => ask(Request::Stats(Empty {})),
+        ("close", []) => ask(Request::Close(Empty {})),
         ("lock", []) => ask(Request::Lock(Empty {})),
         ("refresh", [item]) => ask(Request::Refresh(Refresh { item: item.to_string() })),
         ("dnd", [by, on @ ("on" | "off")]) => ask(Request::Dnd(Dnd { by: by.to_string(), on: *on == "on" })),

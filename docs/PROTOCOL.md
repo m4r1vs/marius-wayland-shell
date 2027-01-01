@@ -18,6 +18,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 {"refresh": {"item": "caffeinate"}}
 {"dnd": {"by": "game-mode", "on": true}}
 {"lock": {}}
+{"close": {}}
 ```
 
 | | |
@@ -28,6 +29,7 @@ One daemon on one end, everything else on the other. The library `wayland-shell-
 | `refresh` | an item of the bar has something new |
 | `dnd` | do not disturb is on while anyone wants it. Each one only takes back its own wish |
 | `lock` | there is no message to unlock, on purpose |
+| `close` | close the menu that is open, for a program that needs the keyboard itself. The answer is `ok`, two frames after the window gave it up, or at once if no menu is open. The menu gets `cancelled` |
 
 ```json
 {"opened": {"v": 1, "features": ["list", "grid", "tiles", "prompt", "secret", "multi", "search", "query", "hint", "body", "other-when", "set", "section", "pictures", "wide", "value", "states", "note", "buttons", "level", "parts", "scan", "slider", "progress", "colors", "follow", "chart", "marks", "before", "shortcut", "preview", "steps", "markdown"]}}

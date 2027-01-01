@@ -63,6 +63,9 @@ shell() {
   bg '$1 run '"$W/test/dies.sh"; ok "(its window was open)" "$(in_box 'ls /tmp/sbx/code 2>&1 | grep -c cannot')" 1; sleep 1.2; ok "a back end that is killed closes its window" "$(state menu)" ""
   bg 'echo first | $1 pick'; in_box '$1 menu search'; sleep 0.3; ok "another menu replaces an open one" "$(out)$(code)" 1; ok "and is open" "$(state menu)" search
   in_box '$1 menu search'; sleep 0.3; ok "the same key closes it" "$(state menu)" ""
+  in_box '$1 close; echo $? >/tmp/sbx/code'; ok "close without a menu is no error" "$(code)" 0
+  bg '$1 menu --wait search'; in_box '$1 close'; ok "close takes the menu away" "$(state menu)" ""; ok "(whose client is told that it was cancelled)" "$(out)$(code)" 1
+  typed search; in_box '$1 close'; key free -k Return; ok "close: then the window below has the keyboard" "$(in_box 'cat /tmp/sbx/typed')" free
   in_box '$1 dnd game on; $1 dnd meeting on; $1 dnd game off'; ok "do not disturb while anyone wants it" "$(state dnd)" true; in_box '$1 dnd meeting off'; ok "and then not" "$(state dnd)" false
   ok "an unknown request gets an answer" "$(in_box 'echo "{\"later\":{}}" | timeout 2 nc -U $XDG_RUNTIME_DIR/wayland-shell.sock' | jq -r .error.text | cut -c1-28)" "the shell does not know this"
   ok "no menu if the lock state is unknown" "$(in_box 'export WAYLAND_SHELL_SOCKET=/tmp/second.sock; HYPRLAND_INSTANCE_SIGNATURE=none "$1" daemon >/dev/null 2>&1 & p=$!; sleep 0.9; WAYLAND_SHELL_SOCKET=/tmp/second.sock "$1" menu search 2>&1; kill $p')" "wayland-shell: Hyprland does not say whether the session is locked"
