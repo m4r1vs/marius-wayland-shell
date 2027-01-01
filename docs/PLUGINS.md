@@ -44,6 +44,16 @@ programs.wayland-shell.menus.lights.run = ["${menu-lights}"];
 
 A plugin with the name of a built in menu replaces it. Those are `search`, `clipboard`, `emoji`, `power`, `ssh`, `bluetooth` and `wifi`.
 
+## A window of its own
+
+What no menu can show is a program that draws its own window. If that should look like the shell, the crate `wayland-shell-daemon` is also a library: the field and the panel of the menus, the theme with its colors and type, the shapes and the springs. It has a style sheet that leaves the rest of the program alone. [daemon/examples/overlay.rs](../daemon/examples/overlay.rs) is such a window, and the comments of [lib.rs](../daemon/src/lib.rs) and [theme.rs](../daemon/src/theme.rs) say how it works. They need GTK 4.20.
+
+```toml
+wayland-shell-daemon = { git = "https://github.com/m4r1vs/marius-wayland-shell", rev = "…", default-features = false }
+```
+
+Only one window can have the keyboard, so it sends `{"close": {}}` to the shell before it opens, and closes itself when `watch` says that a menu is open. It needs the same `WAYLAND_SHELL_FONT`, `WAYLAND_SHELL_MOTION` and `WAYLAND_SHELL_THEME` in its environment as the service of the shell.
+
 ## Leave the menu and come back
 
 A menu that needs another window for a moment, like a file manager to choose a file, sends `close` and keeps running, as it is only told that its window is gone. When it is done, it opens itself again with what it has to remember:
